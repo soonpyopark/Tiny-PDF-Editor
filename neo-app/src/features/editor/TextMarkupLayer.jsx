@@ -250,6 +250,7 @@ export default function TextMarkupLayer({ pageIndex, enabled, onMarkupChanged, o
       if (result && result.text.trim()) {
         setSel({ anchor: drag.anchor, cursor: point, text: result.text, rects: result.rects });
       } else {
+        // 글자 없는 곳 드래그: 선택만 비우고 알림은 띄우지 않는다.
         setSel(null);
       }
     } catch (err) {
@@ -286,6 +287,7 @@ export default function TextMarkupLayer({ pageIndex, enabled, onMarkupChanged, o
       if (result.applied) {
         onMarkupChanged(result.doc);
       } else {
+        // 선택은 됐지만 엔진이 표시할 글자를 못 찾은 경우만 가벼운 안내.
         onNotice('선택한 영역에서 표시할 글자를 찾지 못했습니다.');
       }
     } catch (err) {
@@ -303,9 +305,8 @@ export default function TextMarkupLayer({ pageIndex, enabled, onMarkupChanged, o
       const result = await api('pdf.markupRemove', { index: pageIndex, point });
       if (result.removed) {
         onMarkupChanged(result.doc);
-      } else {
-        onNotice('이 위치에는 형광펜이나 밑줄이 없습니다.');
       }
+      // 이 위치에 형광펜·밑줄이 없으면 조용히 넘어간다 (모달/토스트 없음).
     } catch (err) {
       onNotice(err instanceof Error ? err.message : '지우지 못했습니다.');
     } finally {

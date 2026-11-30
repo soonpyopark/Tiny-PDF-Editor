@@ -518,7 +518,8 @@ export default function EditorPage({
   }
 
   const showDocument = useCallback(
-    async (nextDoc, index = 0) => {
+    async (nextDoc, index = 0, options = {}) => {
+      const fitWidthOnOpen = options.fitWidth === true;
       const token = ++requestId.current;
       // loadPage 가 렌더 전에 바로 이어지므로, 쪽 수가 바뀐 새 문서를 ref 에 먼저 반영한다(삭제 뒤 옛 쪽 번호를 그리다 실패하지 않게).
       docRef.current = nextDoc;
@@ -543,16 +544,43 @@ export default function EditorPage({
         .catch(() => {
           if (requestId.current === token) setMarkups([]);
         });
-      void api('pdf.pageSizes')
-        .then((listed) => {
-          if (requestId.current === token) setPageSizes(listed.sizes ?? []);
-        })
-        .catch(() => {
-          if (requestId.current === token) setPageSizes([]);
-        });
+
+      // 파일·새 문서 열기: 쪽 크기를 받은 뒤 뷰어 너비에 맞춰 배율을 정하고 그린다.
+      // 쪽 삭제·삽입 등 같은 세션 갱신(fitWidth 없음)은 지금 배율을 유지한다.
+      let renderZoom = zoomRef.current;
+      if (fitWidthOnOpen) {
+        let sizes = [];
+        try {
+          const listed = await api('pdf.pageSizes');
+          if (requestId.current !== token) return;
+          sizes = listed.sizes ?? [];
+          setPageSizes(sizes);
+        } catch {
+          if (requestId.current !== token) return;
+          setPageSizes([]);
+        }
+        const [ptW] = sizes[index] ?? FALLBACK_PAGE_PT;
+        const view = viewRef.current;
+        if (view && ptW > 0) {
+          const pad = 48;
+          const availW = Math.max(80, view.clientWidth - pad) / (facing ? 2 : 1);
+          renderZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round((availW / ptW) * 100) / 100));
+          zoomRef.current = renderZoom;
+          setZoom(renderZoom);
+        }
+      } else {
+        void api('pdf.pageSizes')
+          .then((listed) => {
+            if (requestId.current === token) setPageSizes(listed.sizes ?? []);
+          })
+          .catch(() => {
+            if (requestId.current === token) setPageSizes([]);
+          });
+      }
+
       // 본문 그림이 실패해도 썸네일은 계속 채운다(한쪽 오류가 썸네일 전체를 막지 않게).
       try {
-        await loadPage(index, zoomRef.current, token);
+        await loadPage(index, renderZoom, token);
       } catch (err) {
         if (requestId.current === token) setError(err instanceof Error ? err.message : '페이지를 그리지 못했습니다.');
       }
@@ -572,7 +600,7 @@ export default function EditorPage({
         });
       }
     },
-    [loadPage],
+    [facing, loadPage],
   );
 
   async function openPicked() {
@@ -628,7 +656,7 @@ export default function EditorPage({
       }
       setPasswordPath('');
       setPasswordRejected(false);
-      await showDocument(opened.doc);
+      await showDocument(opened.doc, 0, { fitWidth: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : '파일을 열지 못했습니다.');
     }
@@ -884,7 +912,7 @@ export default function EditorPage({
       // 원본 Tiny: 마지막 탭을 닫으면 빈 문서 탭을 바로 다시 만든다.
       const created = await api('pdf.new');
       if (requestId.current !== token) return;
-      await showDocument(created.doc ?? closed.doc ?? EMPTY_DOC);
+      await showDocument(created.doc ?? closed.doc ?? EMPTY_DOC, 0, { fitWidth: true });
       setPasswordPath('');
     } catch (err) {
       setError(err instanceof Error ? err.message : '문서를 닫지 못했습니다.');
@@ -928,7 +956,8 @@ export default function EditorPage({
   }
 
   function notifyMarkup(body) {
-    void dialog.alert({ title: '형광펜 · 밑줄', body });
+    // 선택·표시 실패는 작업 흐름을 막는 모달 대신 잠깐 보이는 안내로 알린다.
+    setToast({ message: body, type: 'info' });
   }
 
   /**
@@ -962,7 +991,7 @@ export default function EditorPage({
     if (!proceed) return;
     try {
       const created = await api('pdf.new');
-      await showDocument(created.doc);
+      await showDocument(created.doc, 0, { fitWidth: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : '새 문서를 만들지 못했습니다.');
     }
@@ -1057,7 +1086,7 @@ export default function EditorPage({
         void window.frame?.focusWindow?.();
         return true;
       }
-      await showDocument(opened.doc);
+      await showDocument(opened.doc, 0, { fitWidth: true });
       return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : '최근 파일을 열지 못했습니다.');

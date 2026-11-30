@@ -59,6 +59,13 @@
 
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
+    <!--
+      ARP(프로그램 추가/제거)용 아이콘만 Icon 테이블에 둔다.
+      시작 메뉴·바탕화면 바로가기에는 Icon= 을 붙이지 않는다. Icon 테이블 경로는
+      ProductCode 아래에 풀리는데, 빌드마다 ProductCode 가 바뀌면 업그레이드 뒤
+      작업표시줄에 고정해 둔 아이콘이 백지 문서로 남는 원인이 된다. 바로가기는
+      Target exe(스탬프된 icon.ico)를 쓰게 해서 설치 경로가 같은 한 아이콘이 유지된다.
+    -->
     <Icon Id="AppIcon.ico" SourceFile="$(StageDir)\app-icon.ico" />
     <Property Id="ARPPRODUCTICON" Value="AppIcon.ico" />
 
@@ -133,10 +140,11 @@
           Name="$(AppName)"
           Description="$(AppName)"
           Target="[INSTALLFOLDER]$(ExeName)"
-          WorkingDirectory="INSTALLFOLDER"
-          Icon="AppIcon.ico">
+          WorkingDirectory="INSTALLFOLDER">
           <!-- Same AUMID as app.setAppUserModelId — required for taskbar pin icon after reboot. -->
           <ShortcutProperty Key="System.AppUserModel.ID" Value="$(AppId)" />
+          <!-- Pin icon from the installed exe (stable path), not the MSI Icon cache. -->
+          <ShortcutProperty Key="System.AppUserModel.RelaunchIconResource" Value="[INSTALLFOLDER]$(ExeName),0" />
         </Shortcut>
         <RemoveFolder Id="RemoveApplicationProgramsFolder" Directory="ApplicationProgramsFolder" On="uninstall" />
         <RegistryValue
@@ -157,9 +165,9 @@
           Name="$(AppName)"
           Description="$(AppName)"
           Target="[INSTALLFOLDER]$(ExeName)"
-          WorkingDirectory="INSTALLFOLDER"
-          Icon="AppIcon.ico">
+          WorkingDirectory="INSTALLFOLDER">
           <ShortcutProperty Key="System.AppUserModel.ID" Value="$(AppId)" />
+          <ShortcutProperty Key="System.AppUserModel.RelaunchIconResource" Value="[INSTALLFOLDER]$(ExeName),0" />
         </Shortcut>
         <RegistryValue
           Root="HKCU"

@@ -2040,6 +2040,14 @@ class PdfDocument:
 
     @staticmethod
     def _word_index_at_point(words: list, point: fitz.Point) -> int:
+        """Index of the word under *point*, or -1 when nothing is nearby.
+
+        Unlimited nearest-word snap made empty-area and OCR-margin drags
+        select distant text. Keep a small pad (same idea as inline text hit)
+        so slightly off clicks still work without leaping across the page.
+        """
+        if not words:
+            return -1
         containing = [
             index
             for index, word in enumerate(words)
@@ -2047,15 +2055,22 @@ class PdfDocument:
         ]
         if containing:
             return containing[0]
-        best_index = 0
+        best_index = -1
         best_distance = float("inf")
         for index, word in enumerate(words):
             rect = fitz.Rect(word[:4])
-            center_x = (rect.x0 + rect.x1) / 2
-            center_y = (rect.y0 + rect.y1) / 2
-            distance = (center_x - point.x) ** 2 + (center_y - point.y) ** 2
-            if distance < best_distance:
-                best_distance = distance
+            if rect.is_empty or rect.is_infinite:
+                continue
+            hit = PdfDocument._inflate_text_line_rect(rect)
+            dist = PdfDocument._distance_to_rect(point, hit)
+            max_dist = max(
+                PdfDocument._TEXT_LINE_HIT_MAX_DIST,
+                float(rect.height) * 0.6,
+            )
+            if dist > max_dist:
+                continue
+            if dist < best_distance:
+                best_distance = dist
                 best_index = index
         return best_index
 
@@ -2267,16 +2282,31 @@ class PdfDocument:
         cursor: fitz.Point,
         zoom: float,
     ) -> tuple[fitz.Rect | None, list[tuple[float, float, float, float]], str, list]:
-        """Select words line-wise: dragging down/up includes full intermediate lines."""
+        """Select words line-wise: dragging down/up includes full intermediate lines.
+
+        Selection uses every extractable word (including OCR clusters). Detached
+        margin noise is only trimmed later when building highlight quads via the
+        body-column edge — dropping those clusters here made OCR text on the
+        same row unselectable.
+        """
         if not (0 <= page_index < len(self._doc)):
             return None, [], "", []
         page = self._doc[page_index]
-        words = self._drop_detached_words(page.get_text("words"))
+        words = list(page.get_text("words") or [])
         if not words:
             return None, [], "", []
 
         anchor_idx = self._word_index_at_point(words, anchor)
         cursor_idx = self._word_index_at_point(words, cursor)
+        # One end may land in empty space while the other hits text (drag onto
+        # a word). Treat the miss as the hit so a single nearby word selects;
+        # both missing means a true empty-area drag.
+        if anchor_idx < 0 and cursor_idx < 0:
+            return None, [], "", []
+        if anchor_idx < 0:
+            anchor_idx = cursor_idx
+        if cursor_idx < 0:
+            cursor_idx = anchor_idx
         anchor_word = words[anchor_idx]
         cursor_word = words[cursor_idx]
 
@@ -2328,8 +2358,10 @@ class PdfDocument:
 
         selected.sort(key=word_key)
         page_rect = fitz.Rect(selected[0][:4])
+        # Body-edge trim still ignores detached margin noise; selection itself does not.
+        clip_right = self._body_column_right(self._drop_detached_words(words))
         highlight_rects = self._markup_highlight_rects_from_words(
-            selected, zoom, self._body_column_right(words)
+            selected, zoom, clip_right
         )
         for x, y, w, h in highlight_rects:
             page_rect |= fitz.Rect(x / zoom, y / zoom, (x + w) / zoom, (y + h) / zoom)
