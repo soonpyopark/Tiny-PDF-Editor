@@ -156,13 +156,16 @@ export default function AppMenuBar() {
   const needsDoc = !docOpen;
   const recentChildren = recent.length
     ? [
-        ...recent.map((filePath, index) =>
-          item(`recent-${index}`, filePath.split(/[/\\]/).pop() || filePath, {
+        ...recent.map((filePath, index) => {
+          const name = filePath.split(/[/\\]/).pop() || filePath;
+          return item(`recent-${index}`, name, {
+            // 말줄임된 이름은 title 로 전체 경로를 보여 준다.
+            title: filePath,
             run: () => go('openRecent', filePath),
             // 원본: 최근 파일 행 우클릭 > 파일 위치 열기 / 목록에서 제거
             onContextMenu: (event) => openRecentContext(event, filePath),
-          }),
-        ),
+          });
+        }),
         sep('recent-clear-sep'),
         // 원본: 최근 파일 하단 > 모두 지우기
         item('recent-clear', '모두 지우기', { run: () => clearRecent() }),
@@ -437,17 +440,23 @@ export default function AppMenuBar() {
 function MenuPanel({ items, subId, onOpenSub, onActivate, nested = false }) {
   const ref = useRef(null);
   useAnchoredPlacement(ref, { side: nested ? 'right' : 'bottom', gap: nested ? 2 : 4 });
+  // 최근 파일처럼 긴 제목이 있어도 메뉴가 화면을 덮지 않도록 너비를 제한한다.
+  // 하위 메뉴는 더 좁게 잡아 [편집]/[보기] 등 옆 메뉴로 마우스가 갈 수 있게 한다.
+  const widthClass = nested
+    ? 'w-max min-w-48 max-w-[min(18rem,calc(100vw-1.5rem))]'
+    : 'w-max min-w-56 max-w-[min(22rem,calc(100vw-1.5rem))]';
   return (
     <div
       ref={ref}
       role="menu"
-      className="fixed left-0 top-0 z-40 w-max min-w-56 rounded-md border border-app-border bg-white py-1 shadow-lg"
+      className={`fixed left-0 top-0 z-40 ${widthClass} rounded-md border border-app-border bg-white py-1 shadow-lg`}
     >
       {items.map((entry) => {
         if (entry.type === 'separator') {
           return <div key={entry.id} className="my-1 h-px bg-slate-200" role="separator" />;
         }
         const opened = subId === entry.id;
+        const tip = entry.title || entry.label;
         return (
           <div
             key={entry.id}
@@ -458,12 +467,13 @@ function MenuPanel({ items, subId, onOpenSub, onActivate, nested = false }) {
               type="button"
               role="menuitem"
               disabled={entry.disabled}
-              className="flex w-full items-center gap-3 px-3 py-1.5 text-left text-sm text-slate-800 hover:bg-slate-100 disabled:cursor-default disabled:text-slate-300 disabled:hover:bg-transparent"
+              title={tip}
+              className="flex w-full min-w-0 items-center gap-3 px-3 py-1.5 text-left text-sm text-slate-800 hover:bg-slate-100 disabled:cursor-default disabled:text-slate-300 disabled:hover:bg-transparent"
               onClick={() => onActivate(entry)}
               onContextMenu={entry.onContextMenu}
             >
               <span className="w-4 shrink-0 text-center text-xs text-slate-500">{entry.checked ? '✓' : ''}</span>
-              <span className="min-w-0 flex-1 whitespace-nowrap">{entry.label}</span>
+              <span className="min-w-0 flex-1 truncate">{entry.label}</span>
               {entry.shortcut ? <span className="shrink-0 text-xs text-slate-400">{entry.shortcut}</span> : null}
               {entry.children ? <span className="shrink-0 text-xs text-slate-400">▸</span> : null}
             </button>

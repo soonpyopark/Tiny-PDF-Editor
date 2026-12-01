@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { app, BrowserWindow, clipboard, dialog, shell } from 'electron';
+import { app, BrowserWindow, ClipboardItem, clipboard, dialog, nativeImage, shell } from 'electron';
 import { ApiError, currentWindowId, defineApi } from '../api/registry.js';
 import {
   buildPrintHtml,
@@ -1281,6 +1281,96 @@ export function register() {
     if (!clip?.buffer?.length) return { available: false, fingerprint: null };
     const fingerprint = createHash('sha1').update(clip.buffer).digest('hex');
     return { available: true, fingerprint };
+  });
+
+  /** 여러 PNG 를 세로로 이어 붙여 OS 클립보드용 한 장으로 만든다. */
+  function stackPngBuffers(buffers) {
+    const images = buffers.map((buf) => nativeImage.createFromBuffer(buf));
+    if (images.length === 1) return images[0];
+    const parts = images.map((img) => ({ size: img.getSize(), bitmap: img.toBitmap() }));
+    const width = Math.max(...parts.map((part) => part.size.width));
+    const height = parts.reduce((sum, part) => sum + part.size.height, 0);
+    // toBitmap / createFromBitmap 은 BGRA. 여백은 흰 배경.
+    const out = Buffer.alloc(width * height * 4);
+    for (let i = 0; i < out.length; i += 4) {
+      out[i] = 255;
+      out[i + 1] = 255;
+      out[i + 2] = 255;
+      out[i + 3] = 255;
+    }
+    let y0 = 0;
+    for (const { size, bitmap } of parts) {
+      for (let y = 0; y < size.height; y += 1) {
+        const src = y * size.width * 4;
+        const dst = ((y0 + y) * width) * 4;
+        bitmap.copy(out, dst, src, src + size.width * 4);
+      }
+      y0 += size.height;
+    }
+    return nativeImage.createFromBitmap(out, { width, height });
+  }
+
+  /**
+   * nativeImage 를 OS 클립보드에 이미지로만 넣는다 (텍스트 없음).
+   * Electron 45+: writeImage 제거 → ClipboardItem(image/png) + clipboard.write.
+   * Chromium 이 Windows 에서 CF_DIB/Bitmap 도 함께 올려 그림판·한글 붙여넣기가 된다.
+   */
+  async function writeNativeImageToClipboard(image) {
+    if (image.isEmpty()) throw new ApiError('클립보드에 넣을 이미지를 만들지 못했습니다.');
+    const png = image.toPNG();
+    if (!png?.length) throw new ApiError('클립보드에 넣을 이미지를 만들지 못했습니다.');
+    // Blob 에는 Node Buffer 대신 독립 Uint8Array 를 넘긴다.
+    const pngBytes = Uint8Array.from(png);
+
+    clipboard.clear();
+    await clipboard.write([
+      new ClipboardItem({
+        'image/png': new Blob([pngBytes], { type: 'image/png' }),
+      }),
+    ]);
+
+    if (!(await clipboard.has('image/png'))) {
+      throw new ApiError('클립보드에 이미지를 넣었지만 확인할 수 없습니다.');
+    }
+    // 잘못 텍스트가 섞이면 한글 등에 "[object Promise]" 가 붙여진다. 있으면 이미지로만 다시 넣는다.
+    const text = String((await clipboard.readText().catch(() => '')) || '');
+    if (text.trim()) {
+      clipboard.clear();
+      await clipboard.write([
+        new ClipboardItem({
+          'image/png': new Blob([pngBytes], { type: 'image/png' }),
+        }),
+      ]);
+      if (!(await clipboard.has('image/png'))) {
+        throw new ApiError('클립보드에 이미지를 넣지 못했습니다.');
+      }
+    }
+    return png;
+  }
+
+  /**
+   * 선택한 쪽을 이미지로 렌더해 OS 클립보드에 넣는다.
+   * 여러 쪽이면 세로로 이어 붙인 한 장이 된다. (이미지로 저장과 같은 150dpi)
+   */
+  defineApi('pdf.copyPagesImage', 'user', async (body) => {
+    const indices = Array.isArray(body?.indices)
+      ? [...new Set(body.indices.map(Number).filter((index) => Number.isInteger(index) && index >= 0))].sort(
+          (a, b) => a - b,
+        )
+      : [];
+    if (!indices.length) throw new ApiError('저장할 페이지를 선택하세요.');
+    const dpi = Math.max(72, Math.min(600, Number(body?.dpi) || 150));
+    const zoom = dpi / 72;
+    const buffers = [];
+    for (const index of indices) {
+      const rendered = await engineOp({ op: 'render', index, zoom });
+      if (!rendered?.png) throw new ApiError(`${index + 1}페이지를 그리지 못했습니다.`);
+      buffers.push(Buffer.from(String(rendered.png), 'base64'));
+    }
+    const image = stackPngBuffers(buffers);
+    const png = await writeNativeImageToClipboard(image);
+    const fingerprint = createHash('sha1').update(png).digest('hex');
+    return { count: indices.length, fingerprint };
   });
 
   /**

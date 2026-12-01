@@ -355,6 +355,10 @@ export default function EditorPage({
   const windowTokenRef = useRef(0);
   // 쪽 새로 그리기(편집 뒤 등)가 진행 중이면 스크롤 기반 보충 작업은 건너뛴다.
   const forceInFlightRef = useRef(false);
+  // force 그리기가 끝난 뒤 쪽 이동이 있었으면 근처 쪽 채우기를 한 번 더 돌린다.
+  const pendingWindowRefreshRef = useRef(false);
+  // 썸네일·검색 등으로 프로그램이 쪽을 옮기는 동안 스크롤 감지가 옛 쪽으로 pageIndex 를 되돌리지 않게 한다.
+  const navLockRef = useRef(/** @type {null | { index: number, until: number }} */ (null));
   const pageIndexRef = useRef(0);
   pageIndexRef.current = pageIndex;
   const docRef = useRef(doc);
@@ -444,27 +448,40 @@ export default function EditorPage({
   }
 
   // 근처 쪽을 가까운 순서로 그린다. force 면 이미 있는 그림도 새로 그린다(편집 뒤 등).
+  // 먼 쪽으로 점프할 때: 착지 쪽을 먼저 그린 뒤에야 창 밖 캐시를 버려, 본문이 하얗게 남는 틈을 줄인다.
   async function fetchWindow(center, nextZoom, token, facingMode, force) {
     const count = docRef.current.pageCount;
     if (!docRef.current.open || count < 1) return;
     const indices = windowIndices(center, facingMode, count);
+    if (!indices.length) return;
     const keep = new Set(indices);
-    // 창 밖의 그림은 버려서 메모리를 줄인다. 창 안의 그림은 새 그림이 올 때까지 남겨 깜빡이지 않게 한다.
-    commitPages(nextZoom, (map) => {
-      const next = {};
-      for (const [key, src] of Object.entries(map)) {
-        if (keep.has(Number(key))) next[Number(key)] = src;
-      }
-      return next;
-    });
-    for (const index of indices) {
+    const pruneOutside = () => {
+      commitPages(nextZoom, (map) => {
+        const next = {};
+        for (const [key, src] of Object.entries(map)) {
+          if (keep.has(Number(key))) next[Number(key)] = src;
+        }
+        return next;
+      });
+    };
+
+    let pruned = false;
+    for (let i = 0; i < indices.length; i += 1) {
       if (windowTokenRef.current !== token) return;
+      const index = indices[i];
       const cached = pageMapRef.current.zoom === nextZoom ? pageMapRef.current.map[index] : undefined;
-      if (cached && !force) continue;
-      const image = await api('pdf.render', { index, zoom: nextZoom });
-      if (windowTokenRef.current !== token) return;
-      commitPages(nextZoom, (map) => ({ ...map, [index]: `data:image/png;base64,${image.png}` }));
+      if (!cached || force) {
+        const image = await api('pdf.render', { index, zoom: nextZoom });
+        if (windowTokenRef.current !== token) return;
+        commitPages(nextZoom, (map) => ({ ...map, [index]: `data:image/png;base64,${image.png}` }));
+      }
+      // 착지 쪽(가장 가까운 쪽)이 준비된 뒤에 창 밖 그림을 버린다.
+      if (!pruned) {
+        pruneOutside();
+        pruned = true;
+      }
     }
+    if (!pruned) pruneOutside();
   }
 
   const loadPage = useCallback(async (index, nextZoom, token, facingMode = facing) => {
@@ -476,13 +493,21 @@ export default function EditorPage({
     } finally {
       forceInFlightRef.current = false;
       if (requestId.current === token) setBusy('');
+      if (pendingWindowRefreshRef.current && docRef.current.open) {
+        pendingWindowRefreshRef.current = false;
+        const refreshToken = ++windowTokenRef.current;
+        fetchWindow(pageIndexRef.current, zoomRef.current, refreshToken, facingMode, false).catch(() => {});
+      }
     }
   }, [facing]);
 
   // 쪽이 바뀌거나 배율·한쪽/두쪽 보기가 바뀌면 근처 쪽을 채운다. 이미 그린 쪽은 다시 그리지 않는다.
   useEffect(() => {
     if (!doc.open || doc.pageCount < 1) return;
-    if (forceInFlightRef.current) return;
+    if (forceInFlightRef.current) {
+      pendingWindowRefreshRef.current = true;
+      return;
+    }
     const wtoken = ++windowTokenRef.current;
     fetchWindow(pageIndex, zoom, wtoken, facing, false).catch((err) => {
       setError(err instanceof Error ? err.message : '페이지를 그리지 못했습니다.');
@@ -498,6 +523,12 @@ export default function EditorPage({
       scrollRafRef.current = 0;
       const view = viewRef.current;
       if (!view || !docRef.current.open) return;
+      const lock = navLockRef.current;
+      if (lock && performance.now() < lock.until) {
+        // 프로그램 이동 직중에는 스크롤 감지로 쪽 번호를 바꾸지 않는다(렌더 취소를 막음).
+        return;
+      }
+      if (lock && performance.now() >= lock.until) navLockRef.current = null;
       const anchor = view.getBoundingClientRect().top + view.clientHeight * 0.3;
       let found = 0;
       for (const el of view.querySelectorAll('[data-page]')) {
@@ -512,9 +543,10 @@ export default function EditorPage({
   function scrollToPage(index) {
     const view = viewRef.current;
     const el = view?.querySelector(`[data-page="${index}"]`);
-    if (!view || !el) return;
+    if (!view || !el) return false;
     const top = el.getBoundingClientRect().top - view.getBoundingClientRect().top + view.scrollTop - 24;
     view.scrollTo({ top: Math.max(0, top), behavior: 'auto' });
+    return true;
   }
 
   const showDocument = useCallback(
@@ -757,8 +789,18 @@ export default function EditorPage({
     if (!doc.open || index < 0 || index >= doc.pageCount) return;
     const target = facing ? index - (index % 2) : index;
     setError('');
+    // 긴 문서에서 썸네일로 멀리 뛸 때, 스크롤 감지가 이동 전에 pageIndex 를 되돌리며
+    // 착지 쪽 렌더가 취소·공백으로 남지 않도록 잠깐 잠근다.
+    navLockRef.current = { index: target, until: performance.now() + 500 };
     setPageIndex(target);
-    scrollToPage(target);
+    pageIndexRef.current = target;
+    // 레이아웃 반영 뒤에 맞추고, 한 프레임 더 기다려 큰 문서의 스크롤 높이 계산도 반영한다.
+    requestAnimationFrame(() => {
+      scrollToPage(target);
+      requestAnimationFrame(() => {
+        scrollToPage(target);
+      });
+    });
   }
 
   // 검색 hit 을 화면 가운데로. pageSizes 가 비어 FALLBACK 이면 스케일이 틀릴 수 있어
@@ -1247,6 +1289,16 @@ export default function EditorPage({
           const result = await api('pdf.pastePages', { index: targetIndex });
           await applyDocResult(result, targetIndex);
           await refreshClipboardCount();
+          return;
+        }
+        case 'copyPagesImage': {
+          if (!indices.length) return;
+          const result = await api('pdf.copyPagesImage', { indices });
+          const n = result.count || indices.length;
+          setToast({
+            message: n === 1 ? `${indices[0] + 1}페이지를 클립보드에 넣었습니다.` : `선택한 ${n}개 페이지를 클립보드에 넣었습니다.`,
+            type: 'success',
+          });
           return;
         }
         case 'exportImages': {
@@ -2161,6 +2213,9 @@ export default function EditorPage({
                               enabled={doc.open && !busy && !drawOn && !imageEdit.active}
                               onMarkupChanged={(nextDoc) => void refreshAfterMarkup(nextDoc)}
                               onNotice={notifyMarkup}
+                              onPageAction={(type, index) =>
+                                void handleThumbAction({ type, indices: [index] })
+                              }
                             />
                           ) : null}
                           {src ? (

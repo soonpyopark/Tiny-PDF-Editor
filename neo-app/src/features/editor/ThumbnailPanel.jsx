@@ -565,6 +565,9 @@ export default function ThumbnailPanel({
           <MenuItem disabled={!menuIndices.length} onClick={() => run('cut', { indices: menuIndices })}>
             {selectionActionLabel('잘라내기', menuIndices)}
           </MenuItem>
+          <MenuItem disabled={!menuIndices.length} onClick={() => run('copyPagesImage', { indices: menuIndices })}>
+            {selectionActionLabel('클립보드로 저장', menuIndices, '를 ')}
+          </MenuItem>
           <MenuItem disabled={!menuIndices.length} onClick={() => run('exportImages', { indices: menuIndices })}>
             {selectionActionLabel('이미지로 저장', menuIndices, '를 ')}
           </MenuItem>

@@ -82,11 +82,14 @@ function ColorGroup({ label, kind, disabled, onPick }) {
   );
 }
 
+const pageActionBtnClass =
+  'h-6 whitespace-nowrap rounded px-2 text-left hover:bg-app-accentSoft disabled:text-slate-400 disabled:hover:bg-transparent';
+
 /**
  * 드래그 선택 뒤 도구 모음과 우클릭 메뉴가 함께 쓰는 본문. 두 곳이 항상 같은 구성이 되도록 한 군데에서 만든다.
- * 1행 형광펜 색, 2행 밑줄 색, 3행 복사 · 선택 해제, 4행 이 위치의 형광펜·밑줄 지우기.
+ * 형광펜·밑줄·복사 뒤에, 이 페이지 OCR·클립보드·이미지·새 파일·인쇄를 둔다.
  */
-function SelectionMenuBody({ hasSelection, busy, onPick, onCopy, onClear, onRemove }) {
+function SelectionMenuBody({ hasSelection, busy, onPick, onCopy, onClear, onRemove, onPageAction }) {
   return (
     <>
       <ColorGroup label="형광펜" kind="highlight" disabled={busy || !hasSelection} onPick={onPick} />
@@ -99,9 +102,9 @@ function SelectionMenuBody({ hasSelection, busy, onPick, onCopy, onClear, onRemo
           disabled={!hasSelection}
           onClick={onCopy}
           className="h-6 shrink-0 whitespace-nowrap rounded px-2 hover:bg-app-accentSoft disabled:text-slate-400 disabled:hover:bg-transparent"
-          title="선택한 글자 복사 (Ctrl+C)"
+          title="선택한 텍스트 복사 (Ctrl+C)"
         >
-          복사
+          선택한 텍스트 복사
         </button>
         <button
           type="button"
@@ -119,9 +122,56 @@ function SelectionMenuBody({ hasSelection, busy, onPick, onCopy, onClear, onRemo
         role="menuitem"
         disabled={busy}
         onClick={onRemove}
-        className="h-6 whitespace-nowrap rounded px-2 text-left hover:bg-app-accentSoft disabled:text-slate-400 disabled:hover:bg-transparent"
+        className={pageActionBtnClass}
       >
         이 위치의 형광펜·밑줄 지우기
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        disabled={busy}
+        onClick={() => onPageAction?.('ocr')}
+        className={pageActionBtnClass}
+      >
+        이 페이지 OCR 실행
+      </button>
+      <span className="h-px w-full bg-slate-200" />
+      <button
+        type="button"
+        role="menuitem"
+        disabled={busy}
+        onClick={() => onPageAction?.('copyPagesImage')}
+        className={pageActionBtnClass}
+      >
+        이 페이지 클립보드로 복사
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        disabled={busy}
+        onClick={() => onPageAction?.('exportImages')}
+        className={pageActionBtnClass}
+      >
+        이 페이지 이미지로 저장
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        disabled={busy}
+        onClick={() => onPageAction?.('exportPdf')}
+        className={pageActionBtnClass}
+      >
+        이 페이지 새 파일로 저장
+      </button>
+      <span className="h-px w-full bg-slate-200" />
+      <button
+        type="button"
+        role="menuitem"
+        disabled={busy}
+        onClick={() => onPageAction?.('print')}
+        className={pageActionBtnClass}
+      >
+        이 페이지 인쇄
       </button>
     </>
   );
@@ -135,7 +185,7 @@ const MENU_BOX_CLASS =
  * 좌표는 쪽 이미지 기준 0..1 비율로 주고받으므로 확대/축소와 무관하다.
  * 형광펜·밑줄은 엔진이 PDF 에 주석으로 넣고, 쪽 이미지를 다시 그려서 보인다.
  */
-export default function TextMarkupLayer({ pageIndex, enabled, onMarkupChanged, onNotice }) {
+export default function TextMarkupLayer({ pageIndex, enabled, onMarkupChanged, onNotice, onPageAction }) {
   const layerRef = useRef(null);
   const dragRef = useRef(null);
   const previewAtRef = useRef(0);
@@ -314,6 +364,12 @@ export default function TextMarkupLayer({ pageIndex, enabled, onMarkupChanged, o
     }
   }
 
+  function runPageAction(type) {
+    setMenu(null);
+    setSel(null);
+    onPageAction?.(type, pageIndex);
+  }
+
   const view = dragging ? preview : sel;
   const lastRect = view?.rects?.[view.rects.length - 1];
   const menuHasSelection = Boolean(sel);
@@ -392,6 +448,7 @@ export default function TextMarkupLayer({ pageIndex, enabled, onMarkupChanged, o
             onCopy={copySelection}
             onClear={() => setSel(null)}
             onRemove={() => void removeAt(sel.cursor)}
+            onPageAction={runPageAction}
           />
         </div>
       ) : null}
@@ -416,6 +473,7 @@ export default function TextMarkupLayer({ pageIndex, enabled, onMarkupChanged, o
               setSel(null);
             }}
             onRemove={() => void removeAt(menu.point)}
+            onPageAction={runPageAction}
           />
         </div>
       ) : null}
