@@ -224,10 +224,11 @@ export default function AppMenuBar() {
     sep('fn-3'),
     item('setPw', '비밀번호 설정', { disabled: needsDoc, run: () => go('setPw') }),
     item('clearPw', '비밀번호 제거', { disabled: needsDoc, run: () => go('clearPw') }),
-    // OCR 변환과 PDF로 변환하기(병합 / 개별 변환)는 문서를 새로 만드는 변환 기능이라 맨 아래에 붙여 둔다.
+    // OCR 변환과 PDF/HWPX 변환(병합 / 개별 변환)은 문서를 새로 만드는 변환 기능이라 맨 아래에 붙여 둔다.
     sep('fn-4'),
     item('ocr', 'OCR 변환하기', { disabled: needsDoc, run: () => go('ocr') }),
     item('convert', 'PDF로 변환하기', { disabled: !ready, run: () => go('convert') }),
+    item('convertHwpx', 'HWPX로 변환하기', { disabled: !ready, run: () => go('convertHwpx') }),
   ];
 
   const menus = [

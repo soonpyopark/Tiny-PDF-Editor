@@ -11,6 +11,7 @@ import PageNumberDialog from './PageNumberDialog.jsx';
 import PrintDialog from './PrintDialog.jsx';
 import ExportImagesDialog from './ExportImagesDialog.jsx';
 import PdfConvertDialog from './PdfConvertDialog.jsx';
+import HwpxConvertDialog from './HwpxConvertDialog.jsx';
 import PasswordOpenDialog from './PasswordOpenDialog.jsx';
 import PasswordSetDialog from './PasswordSetDialog.jsx';
 import PiiRemoveDialog from './PiiRemoveDialog.jsx';
@@ -342,6 +343,7 @@ export default function EditorPage({
     if (!fullscreen) setFullscreenPanelOpen(false);
   }, [fullscreen]);
   const [convertOpen, setConvertOpen] = useState(false);
+  const [hwpxConvertOpen, setHwpxConvertOpen] = useState(false);
   const [clipboardCount, setClipboardCount] = useState(0);
   /** 쪽을 복사·잘라낼 때 OS 클립보드에 있던 이미지 지문. 같은 이미지가 남아 있으면 쪽 붙여넣기를 우선한다. */
   const [pageClipImageFp, setPageClipImageFp] = useState(/** @type {string | null} */ (null));
@@ -1061,6 +1063,12 @@ export default function EditorPage({
   function convertFiles() {
     setError('');
     setConvertOpen(true);
+  }
+
+  // HWPX 변환: Tiny 에디터에서는 열지 않고, 원하면 OS 기본 앱(한글 등)으로 연다.
+  function convertHwpxFiles() {
+    setError('');
+    setHwpxConvertOpen(true);
   }
 
   /**
@@ -1990,6 +1998,7 @@ export default function EditorPage({
       new: () => void newDoc(),
       add: () => void insertFiles(),
       convert: () => void convertFiles(),
+      convertHwpx: () => void convertHwpxFiles(),
       save: () => void save(),
       saveAs: () => void saveAs(),
       close: () => void closeDoc(),
@@ -2528,6 +2537,18 @@ export default function EditorPage({
         onDone={(openPath) => {
           setConvertOpen(false);
           if (openPath) void openFileTarget(openPath);
+        }}
+      />
+      <HwpxConvertDialog
+        open={hwpxConvertOpen}
+        onClose={() => setHwpxConvertOpen(false)}
+        onDone={(openPath) => {
+          setHwpxConvertOpen(false);
+          if (openPath) {
+            void api('hwpx.openResult', { path: openPath }).catch((err) => {
+              setError(err instanceof Error ? err.message : '변환 결과를 열지 못했습니다.');
+            });
+          }
         }}
       />
       <ReduceSizeDialog
