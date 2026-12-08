@@ -502,7 +502,7 @@ export default function HwpxConvertDialog({ open, onClose, onDone }) {
           >
             {[
               { id: 'merge', label: '하나의 HWPX로 병합' },
-              { id: 'each', label: '개별 변환' },
+              { id: 'each', label: '개별 HWPX로 변환' },
             ].map((item) => (
               <button
                 key={item.id}

@@ -1,6 +1,6 @@
-PyMuPDF>=2.1
+PyMuPDF>=2.2
 openpyxl>=3.1.5
-ko-pii>=1.22.17
+ko-pii>=1.27.0
 numpy>=2.5.5
 Pillow>=13.0.0
 onnxruntime>=1.32.0

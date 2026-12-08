@@ -245,16 +245,21 @@ async function boot() {
     projectRoot: __dirname,
     distDir: path.join(__dirname, 'dist'),
     env: createEnvReader([storage.exeDir, storage.stateRoot, ...(isDev ? [__dirname] : [])]),
+    // dig:stop 은 프로젝트 .cache 를 보고, 설치본은 userData 에 실제 포트를 남긴다.
+    runtimePortFile: isDev
+      ? path.join(__dirname, '.cache', 'runtime-port.json')
+      : path.join(app.getPath('userData'), 'runtime-port.json'),
   });
   runtime.server = serverManager;
 
   let info;
   try {
+    // 기본 포트가 점유돼 있으면 다음 빈 포트로 연다 (httpServer findFreePort).
     info = await serverManager.start();
   } catch (err) {
     if (err?.code === 'EADDRINUSE') {
       throw new Error(
-        '서버 포트가 이미 사용 중입니다.\n다른 프로그램을 종료하거나 data/settings.json 의 webServerPort 를 바꿔 주세요.',
+        '사용 가능한 로컬 포트를 찾지 못했습니다.\n다른 프로그램을 종료하거나 data/settings.json 의 webServerPort 를 바꿔 주세요.',
       );
     }
     throw err;

@@ -35,20 +35,20 @@
   "license": "AGPL-3.0-or-later",
   "devDependencies": {
     "@tailwindcss/postcss": "^4.3.5",
-    "@vitejs/plugin-react": "^6.3.0",
-    "electron": "^45.3.3",
+    "@vitejs/plugin-react": "^6.3.1",
+    "electron": "^45.6.1",
     "electron-builder": "^26.18.0",
     "png-to-ico": "^3.0.2",
-    "postcss": "^8.5.33",
+    "postcss": "^8.5.34",
     "rcedit": "^5.0.2",
-    "sharp": "^0.35.5",
+    "sharp": "^0.35.6",
     "tailwindcss": "^4.3.5",
-    "vite": "^8.3.8"
+    "vite": "^8.4.2"
   },
   "dependencies": {
     "jszip": "^3.10.2",
-    "kordoc": "^4.25.39",
-    "node-forge": "^1.4.3",
+    "kordoc": "^4.25.57",
+    "node-forge": "^1.4.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
@@ -124,7 +124,7 @@
     ]
   },
   "allowScripts": {
-    "electron@45.3.3": true,
-    "onnxruntime-node@1.31.1": true
+    "onnxruntime-node@1.31.1": true,
+    "electron@45.6.1": true
   }
 }

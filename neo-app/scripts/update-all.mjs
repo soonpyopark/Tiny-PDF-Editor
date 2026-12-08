@@ -48,10 +48,18 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
  */
 function run(label, command, args, cwd = root) {
   console.log(`[update-all] ${label}…`);
-  const result = spawnSync(command, args, {
+  // Windows + shell:true 에서는 공백 경로가 쪼개지므로 인자를 따옴표로 감싼다.
+  const useShell = process.platform === 'win32';
+  const quotedArgs = useShell
+    ? args.map((arg) => {
+        const text = String(arg);
+        return /[\s"]/u.test(text) ? `"${text.replace(/"/g, '\\"')}"` : text;
+      })
+    : args;
+  const result = spawnSync(command, quotedArgs, {
     cwd,
     stdio: 'inherit',
-    shell: process.platform === 'win32',
+    shell: useShell,
   });
   if (result.status !== 0) {
     throw new Error(`${label} 실패 (exit ${result.status ?? 1})`);

@@ -52,9 +52,8 @@ export const APP_GIT_TAG = formatAppGitTag(APP_VERSION);
 export const APP_BUILD_STAMP = '261203_002637';
 
 /**
- * Default web server port (Electron window + LAN browsers share it).
- * Neo's own port: the Default Framework template uses 3001, and `dev:stop` / browser
- * storage are per port, so the two apps must not share a default.
+ * Preferred local web server port (127.0.0.1). If busy, the app tries the next free ports.
+ * Neo's own default: the Default Framework template uses 3001, so the two apps must not share it.
  */
 export const DEFAULT_PORT = 3021;
 

@@ -44,6 +44,7 @@ function ocrLabel(indices) {
  *   thumbs: string[],
  *   pageIndex: number,
  *   pageCount: number,
+ *   pageStep?: number,
  *   clipboardCount?: number,
  *   pageClipImageFp?: string | null,
  *   onSelectPage: (index: number) => void,
@@ -55,6 +56,7 @@ export default function ThumbnailPanel({
   thumbs,
   pageIndex,
   pageCount,
+  pageStep = 1,
   clipboardCount = 0,
   pageClipImageFp = null,
   pending = null,
@@ -238,25 +240,47 @@ export default function ThumbnailPanel({
     setScaleLevel((prev) => Math.max(1, Math.min(THUMB_SCALE_LEVELS.length, prev + step)));
   }
 
-  // 원본 ThumbnailListWidget.keyPressEvent: Ctrl+Z/Ctrl+Y(재실행), Ctrl+A, Esc, Delete/Backspace.
+  /** 목록에 보이는 썸네일 대략 개수 — PageUp/Down 점프 폭. */
+  function visibleThumbStep() {
+    const list = listRef.current;
+    if (!list || pageCount < 1) return 1;
+    const sample = itemRefs.current.find(Boolean);
+    const rowH = sample ? Math.max(24, sample.offsetHeight) : 80;
+    return Math.max(1, Math.floor(list.clientHeight / rowH));
+  }
+
+  function moveCurrentBy(pageDelta) {
+    if (!docOpen || pageCount <= 0) return;
+    let next = Math.max(0, Math.min(pageCount - 1, pageIndex + pageDelta));
+    // 두 쪽 보기: 본문 goTo 가 짝수 쪽으로 맞추므로 썸네일 이동도 짝수에 맞춘다.
+    if (pageStep > 1) next -= next % pageStep;
+    if (next === pageIndex && selected.length === 1 && selected[0] === next) return;
+    selectOnly(next);
+  }
+
+  // 원본 ThumbnailListWidget.keyPressEvent + 일반 PDF 뷰어 관례:
+  // Ctrl+Z/Y, Ctrl+A, Esc, Delete — 그리고 ↑↓←→ / Page / Home / End 로 쪽 이동.
   function onPanelKeyDown(event) {
     const ctrl = event.ctrlKey || event.metaKey;
     const key = event.key.toLowerCase();
     if (ctrl && key === 'z' && !event.shiftKey) {
       if (!docOpen) return;
       event.preventDefault();
+      event.stopPropagation();
       onAction({ type: 'undo' });
       return;
     }
     if (ctrl && (key === 'y' || (key === 'z' && event.shiftKey))) {
       if (!docOpen) return;
       event.preventDefault();
+      event.stopPropagation();
       onAction({ type: 'redo' });
       return;
     }
     if (ctrl && key === 'a') {
       if (!docOpen || pageCount <= 0) return;
       event.preventDefault();
+      event.stopPropagation();
       setSelected(Array.from({ length: pageCount }, (_, i) => i));
       return;
     }
@@ -267,8 +291,54 @@ export default function ThumbnailPanel({
     if (event.key === 'Delete' || event.key === 'Backspace') {
       if (!docOpen || !sortedSelected.length) return;
       event.preventDefault();
+      event.stopPropagation();
       run('delete');
+      return;
     }
+
+    if (!docOpen || pageCount <= 0) return;
+    if (ctrl || event.altKey || event.metaKey) return;
+
+    if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') {
+      event.preventDefault();
+      event.stopPropagation();
+      moveCurrentBy(-Math.max(1, pageStep));
+      return;
+    }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowRight') {
+      event.preventDefault();
+      event.stopPropagation();
+      moveCurrentBy(Math.max(1, pageStep));
+      return;
+    }
+    if (event.key === 'PageUp') {
+      event.preventDefault();
+      event.stopPropagation();
+      moveCurrentBy(-visibleThumbStep());
+      return;
+    }
+    if (event.key === 'PageDown') {
+      event.preventDefault();
+      event.stopPropagation();
+      moveCurrentBy(visibleThumbStep());
+      return;
+    }
+    if (event.key === 'Home') {
+      event.preventDefault();
+      event.stopPropagation();
+      moveCurrentBy(-pageCount);
+      return;
+    }
+    if (event.key === 'End') {
+      event.preventDefault();
+      event.stopPropagation();
+      moveCurrentBy(pageCount);
+      return;
+    }
+  }
+
+  function focusPanelList() {
+    listRef.current?.focus({ preventScroll: true });
   }
 
   function listContentPoint(clientX, clientY) {
@@ -403,10 +473,7 @@ export default function ThumbnailPanel({
   const insertAt = (menu?.insertIndex ?? 0) + 1;
 
   return (
-    <aside
-      className="flex w-64 shrink-0 flex-col border-r border-[#cccccc] bg-white"
-      onKeyDown={onPanelKeyDown}
-    >
+    <aside className="flex w-64 shrink-0 flex-col border-r border-[#cccccc] bg-white">
       <div className="flex h-[34px] items-center gap-0.5 border-b border-[#cccccc] px-1">
         <span className="min-w-0 flex-1 truncate px-1 text-xs font-medium text-[#333]">썸네일</span>
         <button type="button" className={headerBtnClass} title="썸네일 축소" disabled={scaleLevel <= 1} onClick={() => changeScale(-1)}>
@@ -425,12 +492,19 @@ export default function ThumbnailPanel({
 
       <div
         ref={listRef}
-        className={`relative min-h-0 flex-1 p-2 ${
+        data-thumb-nav=""
+        tabIndex={0}
+        className={`relative min-h-0 flex-1 p-2 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-app-accent/50 ${
           // 빈 문서에서는 안내 문구·드롭만 있으므로 세로 스크롤이 생기지 않게 한다.
           pageCount > 0 || pending ? 'overflow-auto' : 'overflow-hidden'
         }`}
         title="페이지를 드래그해 순서를 바꾸거나, 파일을 끌어다 놓으세요"
-        onMouseDown={onListMouseDown}
+        onKeyDown={onPanelKeyDown}
+        onMouseDown={(event) => {
+          // 목록이 키보드 포커스를 갖게 해서 ↑↓ 이동이 바로 되게 한다.
+          if (event.button === 0) focusPanelList();
+          onListMouseDown(event);
+        }}
         onContextMenu={openEmptyMenu}
         onDragOver={(event) => {
           event.preventDefault();
@@ -502,8 +576,12 @@ export default function ThumbnailPanel({
                     itemRefs.current[index] = element;
                   }}
                   type="button"
+                  tabIndex={-1}
                   draggable
-                  onClick={(event) => onItemClick(event, index)}
+                  onClick={(event) => {
+                    onItemClick(event, index);
+                    focusPanelList();
+                  }}
                   onContextMenu={(event) => openMenu(event, index)}
                   onDragStart={(event) => onDragStart(event, index)}
                   className={`mb-2 block w-full rounded-md text-left ${

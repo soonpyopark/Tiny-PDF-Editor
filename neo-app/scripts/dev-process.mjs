@@ -13,16 +13,24 @@ import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_PORT } from '../shared/constants.js';
+import { clearRuntimePort, readRuntimePort, runtimePortPath } from '../shared/serverConfig.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.resolve(__dirname, '..');
 const command = process.argv[2] ?? 'restart';
 const isWin = process.platform === 'win32';
+const runtimePortFile = runtimePortPath(projectRoot);
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Same precedence as the app: APP_PORT env > settings.json > .env > default. */
+/**
+ * 실제로 연 포트(.cache/runtime-port.json) > APP_PORT > settings > .env > default.
+ * 점유 회피로 기본 포트가 아닌 곳에 떠 있어도 dig:stop 이 맞출 수 있게 한다.
+ */
 function resolvePort() {
+  const live = readRuntimePort(runtimePortFile);
+  if (live) return live;
+
   const fromEnv = Number(process.env.APP_PORT);
   if (Number.isInteger(fromEnv) && fromEnv > 0) return fromEnv;
 
@@ -189,6 +197,8 @@ async function stopDev() {
     console.error(`[dev:stop] Port ${port} is still in use by another program. Close it manually and retry.`);
     process.exit(1);
   }
+
+  clearRuntimePort(runtimePortFile);
 
   // Chromium leaves stale single-instance locks behind on macOS / Linux.
   if (!isWin) {

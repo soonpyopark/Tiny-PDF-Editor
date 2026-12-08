@@ -553,7 +553,7 @@ export default function PdfConvertDialog({ open, onClose, onDone }) {
           >
             {[
               { id: 'merge', label: '하나의 PDF로 병합' },
-              { id: 'each', label: '개별 변환' },
+              { id: 'each', label: '개별 PDF로 변환' },
             ].map((item) => (
               <button
                 key={item.id}

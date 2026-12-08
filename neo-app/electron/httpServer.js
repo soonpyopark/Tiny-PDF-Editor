@@ -2,7 +2,13 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { DEFAULT_PORT } from '../shared/constants.js';
-import { parsePort } from '../shared/serverConfig.js';
+import {
+  clearRuntimePort,
+  findFreePort,
+  parsePort,
+  runtimePortPath,
+  writeRuntimePort,
+} from '../shared/serverConfig.js';
 import { ApiError, RawResponse, dispatchApi } from './api/registry.js';
 import { getSettings } from './settingsService.js';
 
@@ -190,7 +196,8 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
  * @param {number} port
  * @param {number} [retries]
  */
-async function listen(server, host, port, retries = 4) {
+/** TIME_WAIT 등으로 같은 포트가 잠깐 막힐 때만 짧게 재시도한다. 점유 회피는 findFreePort 가 맡는다. */
+async function listen(server, host, port, retries = 2) {
   for (let attempt = 0; ; attempt += 1) {
     try {
       await new Promise((resolve, reject) => {
@@ -209,7 +216,7 @@ async function listen(server, host, port, retries = 4) {
       return;
     } catch (err) {
       if (err?.code !== 'EADDRINUSE' || attempt >= retries) throw err;
-      await sleep(700 * (attempt + 1));
+      await sleep(200 * (attempt + 1));
     }
   }
 }
@@ -223,9 +230,10 @@ async function listen(server, host, port, retries = 4) {
  *   projectRoot: string,
  *   distDir: string,
  *   env: { get: (key: string) => string | undefined },
+ *   runtimePortFile?: string,
  * }} options
  */
-export function createServerManager({ isDev, projectRoot, distDir, env }) {
+export function createServerManager({ isDev, projectRoot, distDir, env, runtimePortFile }) {
   /** @type {import('node:http').Server | null} */
   let server = null;
   /** @type {import('vite').ViteDevServer | null} */
@@ -332,17 +340,40 @@ export function createServerManager({ isDev, projectRoot, distDir, env }) {
     };
   }
 
+  const portFile = runtimePortFile || runtimePortPath(projectRoot);
+
   return {
     info,
 
     async start() {
       if (running) return info();
-      await bringUp(resolveConfig());
+      const preferred = resolveConfig();
+      let port = await findFreePort(preferred.hostname, preferred.port);
+      try {
+        await bringUp({ ...preferred, port });
+      } catch (err) {
+        // probe 와 listen 사이 경합이면 다음 빈 포트로 한 번 더 시도한다.
+        if (err?.code !== 'EADDRINUSE') throw err;
+        await tearDown();
+        port = await findFreePort(preferred.hostname, port + 1);
+        await bringUp({ ...preferred, port });
+      }
+      if (port !== preferred.port) {
+        console.warn(
+          `[server] ${preferred.port} 포트가 사용 중이라 ${port} 으로 열었습니다.`,
+        );
+      }
+      try {
+        writeRuntimePort(portFile, port, { pid: process.pid });
+      } catch (err) {
+        console.warn('[server] runtime port 기록 실패:', err instanceof Error ? err.message : err);
+      }
       return info();
     },
 
     async stop() {
       await tearDown();
+      clearRuntimePort(portFile);
     },
   };
 }

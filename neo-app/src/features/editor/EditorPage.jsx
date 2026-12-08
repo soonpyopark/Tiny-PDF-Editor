@@ -280,6 +280,7 @@ export default function EditorPage({
   // 썸네일·메뉴로 파일 추가할 때 비밀번호를 기다리게 한다. resolve(password | null).
   const passwordWaiterRef = useRef(/** @type {null | ((value: string | null) => void)} */ (null));
   const [facing, setFacing] = useState(false);
+  facingRef.current = facing;
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchHits, setSearchHits] = useState(/** @type {any[]} */ ([]));
@@ -365,6 +366,9 @@ export default function EditorPage({
   pageIndexRef.current = pageIndex;
   const docRef = useRef(doc);
   docRef.current = doc;
+  /** 키보드 쪽 이동(goTo) — keydown 리스너가 최신 함수를 쓰도록 ref 로 둔다. */
+  const goToRef = useRef(/** @type {(index: number) => void} */ (() => {}));
+  const facingRef = useRef(false);
   const scrollRafRef = useRef(0);
   // 배율 바꿀 때 화면 중심이 같은 문서 위치에 남도록 저장하는 비율.
   const zoomAnchorRef = useRef(/** @type {number | null} */ (null));
@@ -803,6 +807,14 @@ export default function EditorPage({
         scrollToPage(target);
       });
     });
+  }
+  goToRef.current = goTo;
+
+  /** 본문 뷰포트를 세로로 민다 (↑↓·Page·Space). */
+  function scrollViewerBy(deltaY) {
+    const view = viewRef.current;
+    if (!view || !deltaY) return;
+    view.scrollBy({ top: deltaY, left: 0, behavior: 'auto' });
   }
 
   // 검색 hit 을 화면 가운데로. pageSizes 가 비어 FALLBACK 이면 스케일이 틀릴 수 있어
@@ -1913,17 +1925,123 @@ export default function EditorPage({
   }
 
   useEffect(() => {
-    // 단축키는 활성 탭에서만 처리한다 (숨은 탭이 같은 키를 받지 않게).
+    // 본문 키보드 이동 — 활성 탭에서만. 썸네일 포커스·입력칸·이미지/도형 선택은 건드리지 않는다.
     if (!active) return undefined;
+
+    function isEditableTarget(target) {
+      if (!(target instanceof Element)) return false;
+      if (target instanceof HTMLTextAreaElement) return true;
+      if (target.isContentEditable) return true;
+      if (target instanceof HTMLInputElement) {
+        return !['range', 'checkbox', 'radio', 'button', 'color', 'file'].includes(target.type);
+      }
+      return false;
+    }
+
+    function focusThumbNav() {
+      const shell = viewRef.current?.closest('[data-editor-shell]');
+      const el = shell?.querySelector('[data-thumb-nav]');
+      if (el instanceof HTMLElement) el.focus({ preventScroll: true });
+    }
+
+    function focusViewerNav() {
+      const view = viewRef.current;
+      if (view) view.focus({ preventScroll: true });
+    }
+
     const onKeyDown = (event) => {
-      if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
-      // F11·Esc 는 AppMenuBar / 브라우저 전체화면이 처리한다. 여기서 따로 다루지 않는다.
-      if (event.key === 'ArrowLeft') void goTo(pageIndex - (facing ? 2 : 1));
-      if (event.key === 'ArrowRight') void goTo(pageIndex + (facing ? 2 : 1));
+      if (event.defaultPrevented) return;
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      if (isEditableTarget(target)) return;
+
+      const inThumb = Boolean(target.closest('[data-thumb-nav]'));
+      const inViewer = Boolean(target.closest('[data-viewer-nav]'));
+
+      // Tab: 썸네일 ↔ 본문만 서로 넘긴다 (그 밖의 UI 는 기본 Tab).
+      if (event.key === 'Tab' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        if (!inThumb && !inViewer) return;
+        const shell = viewRef.current?.closest('[data-editor-shell]');
+        const thumb = shell?.querySelector('[data-thumb-nav]');
+        if (!(thumb instanceof HTMLElement)) return;
+        event.preventDefault();
+        if (event.shiftKey) {
+          if (inViewer) thumb.focus({ preventScroll: true });
+          else focusViewerNav();
+        } else if (inThumb) {
+          focusViewerNav();
+        } else {
+          thumb.focus({ preventScroll: true });
+        }
+        return;
+      }
+
+      // 썸네일 쪽 키는 ThumbnailPanel 이 처리한다.
+      if (inThumb) return;
+
+      if (!docRef.current.open || docRef.current.pageCount < 1) return;
+
+      const hasObjectSelection =
+        Boolean(imageEditRef.current?.hasSelection?.()) ||
+        (shapeEditRef.current?.selection?.length ?? 0) > 0 ||
+        Boolean(shapeEditRef.current?.textEdit);
+      const view = viewRef.current;
+      const pageH = view ? Math.max(80, Math.floor(view.clientHeight * 0.9)) : 400;
+      const lineH = 48;
+      const step = facingRef.current ? 2 : 1;
+      const idx = pageIndexRef.current;
+      const last = docRef.current.pageCount - 1;
+
+      switch (event.key) {
+        case 'ArrowLeft':
+          if (hasObjectSelection) return;
+          event.preventDefault();
+          goToRef.current(idx - step);
+          break;
+        case 'ArrowRight':
+          if (hasObjectSelection) return;
+          event.preventDefault();
+          goToRef.current(idx + step);
+          break;
+        case 'ArrowUp':
+          if (hasObjectSelection) return;
+          event.preventDefault();
+          scrollViewerBy(-lineH);
+          break;
+        case 'ArrowDown':
+          if (hasObjectSelection) return;
+          event.preventDefault();
+          scrollViewerBy(lineH);
+          break;
+        case 'PageUp':
+          event.preventDefault();
+          scrollViewerBy(-pageH);
+          break;
+        case 'PageDown':
+          event.preventDefault();
+          scrollViewerBy(pageH);
+          break;
+        case 'Home':
+          event.preventDefault();
+          goToRef.current(0);
+          break;
+        case 'End':
+          event.preventDefault();
+          goToRef.current(last);
+          break;
+        case ' ':
+          // 단추·링크에 포커스가 있으면 Space 기본 동작(클릭)을 남긴다.
+          if (target instanceof HTMLButtonElement || target.closest('button,a,[role="button"]')) return;
+          event.preventDefault();
+          scrollViewerBy(event.shiftKey ? -pageH : pageH);
+          break;
+        default:
+          break;
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [fullscreen, facing, pageIndex, active]);
+  }, [active]);
 
   // 연속 스크롤: 휠은 브라우저 기본 스크롤에 맡긴다. 쪽 끝에서 다음 쪽 위로 자연스럽게 이어진다.
   // (예전의 "끝에서 굴리면 쪽 맨 위로 점프" 방식은 제거했다.)
@@ -2123,7 +2241,7 @@ export default function EditorPage({
       : '';
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-app-surface">
+    <div data-editor-shell="" className="flex h-full min-h-0 flex-col bg-app-surface">
       {!fullscreen && (
         <>
           {status && !engineReady ? (
@@ -2144,6 +2262,7 @@ export default function EditorPage({
           markupTabRequest={markupTabRequest}
           clipboardCount={clipboardCount}
           pageClipImageFp={pageClipImageFp}
+          pageStep={pageStep}
           onSelectPage={(index) => void goTo(index)}
           onThumbAction={(action) => void handleThumbAction(action)}
           pendingInsert={pendingInsert}
@@ -2187,8 +2306,17 @@ export default function EditorPage({
           ) : null}
           <main
             ref={viewRef}
-            className="min-h-0 flex-1 overflow-auto"
+            data-viewer-nav=""
+            tabIndex={-1}
+            className="min-h-0 flex-1 overflow-auto outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-app-accent/40"
             onScroll={onViewerScroll}
+            onMouseDown={(event) => {
+              // 입력칸이 아니면 본문에 키보드 포커스를 둔다 (썸네일 Tab 왕복·Space 스크롤용).
+              const t = event.target;
+              if (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement) return;
+              if (t instanceof Element && t.closest('input,textarea,button,a,[contenteditable="true"]')) return;
+              viewRef.current?.focus({ preventScroll: true });
+            }}
             onDragOver={onViewerDragOver}
             onDrop={(event) => void onViewerDrop(event)}
           >
