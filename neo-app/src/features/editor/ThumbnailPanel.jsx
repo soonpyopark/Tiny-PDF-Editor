@@ -577,6 +577,7 @@ export default function ThumbnailPanel({
                   }}
                   type="button"
                   tabIndex={-1}
+                  aria-current={isCurrent ? 'page' : undefined}
                   draggable
                   onClick={(event) => {
                     onItemClick(event, index);
@@ -585,15 +586,9 @@ export default function ThumbnailPanel({
                   onContextMenu={(event) => openMenu(event, index)}
                   onDragStart={(event) => onDragStart(event, index)}
                   className={`mb-2 block w-full rounded-md text-left ${
-                    // 본문에 나오는 쪽은 테두리를 굵게(2px). 안쪽 여백을 1px 줄여 썸네일 크기·위치는 그대로 둔다.
-                    isCurrent ? 'border-2 p-[3px]' : 'border p-1'
-                  } ${
-                    isSelected
-                      ? 'border-app-accent bg-[#ebebeb]'
-                      : isCurrent
-                        ? 'border-app-accentBorder bg-white'
-                        : 'border-[#666666] bg-white hover:bg-slate-50'
-                  }`}
+                    // 테두리와 여백의 합을 유지해 현재 쪽이 바뀌어도 썸네일이 움직이지 않는다.
+                    isCurrent ? 'border-[3px] border-app-accentText p-0.5' : `border p-1 ${isSelected ? 'border-app-accent' : 'border-[#666666]'}`
+                  } ${isSelected ? 'bg-[#ebebeb]' : 'bg-white hover:bg-slate-50'}`}
                 >
                   <div
                     className="mx-auto flex items-center justify-center overflow-hidden bg-slate-100"
@@ -605,7 +600,9 @@ export default function ThumbnailPanel({
                       <span className="text-xs text-slate-400">{index + 1}</span>
                     )}
                   </div>
-                  <div className="pt-1 text-center text-xs text-slate-500">{index + 1}</div>
+                  <div className={`pt-1 text-center text-xs ${isCurrent ? 'font-bold text-app-accentText' : 'text-slate-500'}`}>
+                    {index + 1}
+                  </div>
                 </button>
               </div>
               </div>
