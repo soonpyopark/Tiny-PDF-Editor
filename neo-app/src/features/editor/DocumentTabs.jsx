@@ -47,6 +47,7 @@ function sameState(a, b) {
     Boolean(a) &&
     Boolean(b) &&
     a.name === b.name &&
+    a.path === b.path &&
     a.open === b.open &&
     a.modified === b.modified
   );
@@ -80,12 +81,26 @@ export default function DocumentTabs() {
     else controlsRef.current.delete(key);
   }, []);
 
-  /** 새 탭으로 파일 열기 (설정이 '새 탭'일 때 EditorPage 가 부른다). */
-  const openInNewTab = useCallback((filePath) => {
+  const focusLocalDocument = useCallback((filePath) => {
+    const tab = tabsRef.current.find(({ key }) => statesRef.current[key]?.path === filePath);
+    if (!tab) return false;
+    setActiveKey(tab.key);
+    return true;
+  }, []);
+
+  /** 새 탭을 그리기 전에 경로를 예약한다. 동시에 온 열기 요청은 예약된 탭을 찾는다. */
+  const openInNewTab = useCallback(async (filePath) => {
     const key = newTabKey();
+    const frame = window.frame;
+    if (frame?.reserveDocumentOpen && !(await frame.reserveDocumentOpen(key, filePath))) return false;
     setTabs((prev) => [...prev, { key, initialPath: filePath }]);
     setActiveKey(key);
+    return true;
   }, []);
+
+  useEffect(() => window.frame?.onActivateDocumentTab?.((key) => {
+    if (tabsRef.current.some((tab) => tab.key === key)) setActiveKey(key);
+  }), []);
 
   const closeTab = useCallback(async (key) => {
     const controls = controlsRef.current.get(key);
@@ -101,6 +116,7 @@ export default function DocumentTabs() {
 
     const remaining = tabsRef.current.filter((tab) => tab.key !== key);
     if (!remaining.length) return;
+    window.frame?.forgetDocumentTab?.(key);
     setTabs(remaining);
     setStates((prev) => {
       const next = { ...prev };
@@ -208,6 +224,7 @@ export default function DocumentTabs() {
             active={tab.key === activeKey}
             initialPath={tab.initialPath}
             onDocChange={handleDocChange}
+            onFocusOpenTab={focusLocalDocument}
             onOpenInNewTab={openInNewTab}
             onRegisterControls={registerControls}
           />

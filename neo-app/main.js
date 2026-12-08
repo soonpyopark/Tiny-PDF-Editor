@@ -11,6 +11,7 @@ import { resolveExternalPaths as resolvePathsFromArgs } from './electron/externa
 import { createServerManager } from './electron/httpServer.js';
 import { registerModules } from './electron/modules/index.js';
 import { disposeEngineSession } from './electron/modules/pdf.js';
+import { OpenDocuments } from './electron/openDocuments.mjs';
 import {
   WATCH_FLAG,
   ensurePrintService,
@@ -119,6 +120,7 @@ let mainCloseApproved = false;
 let closeReason = null;
 /** 열려 있는 문서 창(새 창으로 연 창). 닫기·종료 때 저장 여부를 묻는다. */
 const documentWindows = new Set();
+const openDocuments = new OpenDocuments();
 /** 저장 여부 확인이 끝나 한 번 닫아도 되는 문서 창. 닫히면서 소비된다. */
 const closeApprovedDocWindows = new WeakSet();
 /** 문서 창별 저장 여부 응답 대기. key = webContents.id, value = resolve(proceed) */
@@ -181,10 +183,31 @@ function runPrintWatchMode() {
 }
 
 function focusMainWindow() {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-  if (mainWindow.isMinimized()) mainWindow.restore();
-  mainWindow.show();
-  mainWindow.focus();
+  focusWindow(mainWindow);
+}
+
+function focusWindow(win) {
+  if (!win || win.isDestroyed()) return false;
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+  return true;
+}
+
+function focusDocumentMatch(match) {
+  if (!match) return false;
+  const win = BrowserWindow.fromId(match.windowId);
+  if (!win || win.isDestroyed() || win.webContents.isCrashed()) {
+    openDocuments.forgetWindow(match.windowId);
+    return false;
+  }
+  win.webContents.send('frame:activateDocumentTab', match.tabKey);
+  return focusWindow(win);
+}
+
+function documentWindowFor(event) {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  return win && (win === mainWindow || documentWindows.has(win)) && !win.isDestroyed() ? win : null;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -345,7 +368,7 @@ function createMainWindow(appUrl, openPath = '') {
     parsed.searchParams.set('open', openPath);
     url = parsed.toString();
   }
-  mainWindow = createAppWindow(url, { main: true, windowId: 'main' });
+  mainWindow = createAppWindow(url, { main: true, windowId: 'main', openPath });
 }
 
 /**
@@ -355,24 +378,25 @@ function createMainWindow(appUrl, openPath = '') {
  */
 function openDocumentWindow(filePath) {
   if (!appUrlBase) return false;
+  if (focusDocumentMatch(openDocuments.find(filePath))) return true;
   const windowId = randomUUID().replace(/-/g, '');
   const url = new URL(appUrlBase);
   url.searchParams.set('win', windowId);
   if (filePath) url.searchParams.set('open', filePath);
   // 새 문서 창이 메인(이전 문서)보다 앞에 오도록 포커스한다.
-  createAppWindow(url.toString(), { main: false, windowId, focusOnShow: true });
+  createAppWindow(url.toString(), { main: false, windowId, focusOnShow: true, openPath: filePath });
   return true;
 }
 
 /**
  * @param {string} appUrl
- * @param {{ main: boolean, windowId: string, focusOnShow?: boolean }} options
+ * @param {{ main: boolean, windowId: string, focusOnShow?: boolean, openPath?: string }} options
  * @returns {BrowserWindow}
  */
 /** 창이 줄어들 수 있는 가장 작은 콘텐츠 너비(렌더러가 더 큰 값을 알려 주면 그 값을 쓴다). */
 const MIN_WINDOW_WIDTH = 960;
 
-function createAppWindow(appUrl, { main, windowId, focusOnShow = false }) {
+function createAppWindow(appUrl, { main, windowId, focusOnShow = false, openPath = '' }) {
   const icon = resolveIconPath();
 
   const win = new BrowserWindow({
@@ -460,7 +484,17 @@ function createAppWindow(appUrl, { main, windowId, focusOnShow = false }) {
   });
 
   const webContentsId = win.webContents.id;
+  const browserWindowId = win.id;
   if (!main) documentWindows.add(win);
+  if (openPath) openDocuments.reserve(browserWindowId, '', openPath);
+
+  let firstNavigation = true;
+  win.webContents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {
+    // Removing ?open= uses replaceState and does not invalidate tabs or password prompts.
+    if (!isMainFrame || isSameDocument) return;
+    if (!firstNavigation) openDocuments.forgetWindow(browserWindowId);
+    firstNavigation = false;
+  });
 
   // 렌더러가 새로 로드되면(새로고침·크래시 복구) 열려 있던 저장 확인창과 응답 경로가 사라진다.
   // 진행 중이던 닫기 요청을 취소해 두지 않으면 이후 닫기 클릭이 영원히 무시된다.
@@ -478,8 +512,10 @@ function createAppWindow(appUrl, { main, windowId, focusOnShow = false }) {
       waiter(false);
     }
   });
+  win.webContents.on('render-process-gone', () => openDocuments.forgetWindow(browserWindowId));
 
   win.on('closed', () => {
+    openDocuments.forgetWindow(browserWindowId);
     if (main) {
       mainWindow = null;
     } else {
@@ -698,15 +734,32 @@ function registerIpc() {
     openDocumentWindow(String(filePath ?? '').trim()),
   );
 
-  /** 외부에서 연 파일이 이 창에 열렸을 때 이 창을 앞으로 가져온다. */
-  ipcMain.handle('frame:focusWindow', (event) => {
-    const win = BrowserWindow.fromWebContents(event.sender);
-    if (!win || win.isDestroyed()) return false;
-    if (win.isMinimized()) win.restore();
-    win.show();
-    win.focus();
-    return true;
+  ipcMain.handle('frame:focusOpenDocument', (event, filePath) =>
+    Boolean(documentWindowFor(event)) && focusDocumentMatch(openDocuments.find(filePath)),
+  );
+  ipcMain.handle('frame:reserveDocumentOpen', (event, tabKey, filePath) => {
+    const win = documentWindowFor(event);
+    if (!win || typeof tabKey !== 'string') return false;
+    const match = openDocuments.reserve(win.id, tabKey, filePath);
+    if (!match) return true;
+    if (focusDocumentMatch(match)) return false;
+    return !openDocuments.reserve(win.id, tabKey, filePath);
   });
+  ipcMain.on('frame:finishDocumentOpen', (event, tabKey, filePath, openedPath) => {
+    const win = documentWindowFor(event);
+    if (win && typeof tabKey === 'string') openDocuments.finish(win.id, tabKey, filePath, openedPath);
+  });
+  ipcMain.on('frame:setOpenDocumentPath', (event, tabKey, filePath) => {
+    const win = documentWindowFor(event);
+    if (win && typeof tabKey === 'string') openDocuments.setPath(win.id, tabKey, filePath);
+  });
+  ipcMain.on('frame:forgetDocumentTab', (event, tabKey) => {
+    const win = documentWindowFor(event);
+    if (win && typeof tabKey === 'string') openDocuments.forgetTab(win.id, tabKey);
+  });
+
+  /** 외부에서 연 파일이 이 창에 열렸을 때 이 창을 앞으로 가져온다. */
+  ipcMain.handle('frame:focusWindow', (event) => focusWindow(BrowserWindow.fromWebContents(event.sender)));
 }
 
 /* -------------------------------------------------------------------------- */

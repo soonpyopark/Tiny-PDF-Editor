@@ -26,6 +26,16 @@ contextBridge.exposeInMainWorld('frame', {
   openDocumentWindow: (filePath) => ipcRenderer.invoke('frame:openDocumentWindow', filePath),
   /** 이 창을 앞으로 가져온다 (외부에서 연 파일이 이 창에 열렸을 때). */
   focusWindow: () => ipcRenderer.invoke('frame:focusWindow'),
+  focusOpenDocument: (filePath) => ipcRenderer.invoke('frame:focusOpenDocument', filePath),
+  reserveDocumentOpen: (tabKey, filePath) => ipcRenderer.invoke('frame:reserveDocumentOpen', tabKey, filePath),
+  finishDocumentOpen: (tabKey, filePath, openedPath) => ipcRenderer.send('frame:finishDocumentOpen', tabKey, filePath, openedPath),
+  setOpenDocumentPath: (tabKey, filePath) => ipcRenderer.send('frame:setOpenDocumentPath', tabKey, filePath),
+  forgetDocumentTab: (tabKey) => ipcRenderer.send('frame:forgetDocumentTab', tabKey),
+  onActivateDocumentTab: (handler) => {
+    const listener = (_event, tabKey) => handler(tabKey);
+    ipcRenderer.on('frame:activateDocumentTab', listener);
+    return () => ipcRenderer.removeListener('frame:activateDocumentTab', listener);
+  },
   /** 창 닫기·종료 요청이 오면 handler 를 부른다. 저장 여부를 묻고 respondClose 로 답한다. */
   onCloseRequest: (handler) => {
     const listener = () => handler();

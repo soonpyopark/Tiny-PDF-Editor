@@ -159,8 +159,9 @@ function windowIndices(center, facingMode, count) {
  *   tabKey?: string,
  *   active?: boolean,
  *   initialPath?: string,
- *   onDocChange?: (tabKey: string, state: { name: string, open: boolean, modified: boolean, fullscreen: boolean }) => void,
- *   onOpenInNewTab?: (filePath: string) => void,
+ *   onDocChange?: (tabKey: string, state: { name: string, path: string, open: boolean, modified: boolean }) => void,
+ *   onFocusOpenTab?: (filePath: string) => boolean,
+ *   onOpenInNewTab?: (filePath: string) => Promise<boolean>,
  *   onRegisterControls?: (tabKey: string, controls: { confirmClose: () => Promise<boolean>, closeDoc: () => void, openPaths: (paths: string[]) => Promise<void> } | null) => void,
  * }} props
  */
@@ -169,6 +170,7 @@ export default function EditorPage({
   active = true,
   initialPath = '',
   onDocChange,
+  onFocusOpenTab,
   onOpenInNewTab,
   onRegisterControls,
 }) {
@@ -277,8 +279,10 @@ export default function EditorPage({
 
   // 넘어온 파일(?open= 또는 새 탭으로 연 파일)을 이 탭의 엔진으로 연다.
   const openInPlacePendingRef = useRef(Boolean(initialPath));
+  const initialOpenStartedRef = useRef(false);
   useEffect(() => {
-    if (!initialPath) return;
+    if (!initialPath || initialOpenStartedRef.current) return;
+    initialOpenStartedRef.current = true;
     void openRecent(initialPath);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -681,8 +685,6 @@ export default function EditorPage({
     if (openingPickedRef.current) return;
     openingPickedRef.current = true;
     setError('');
-    setPasswordPath('');
-    setPasswordRejected(false);
     try {
       const picked = await api('pdf.pickPath');
       if (picked.canceled) return;
@@ -754,6 +756,7 @@ export default function EditorPage({
         setPasswordRejected(true);
         return;
       }
+      window.frame?.finishDocumentOpen?.(tabKey, passwordPath, opened.doc?.path || '');
       setPasswordPath('');
       setPasswordRejected(false);
       await showDocument(opened.doc, 0, { fitWidth: true });
@@ -767,6 +770,7 @@ export default function EditorPage({
       finishPasswordPrompt(null);
       return;
     }
+    if (passwordPathRef.current) window.frame?.finishDocumentOpen?.(tabKey, passwordPathRef.current);
     setPasswordPath('');
     setPasswordRejected(false);
   }
@@ -1070,6 +1074,7 @@ export default function EditorPage({
       await flushInk();
       const saved = doc.path ? await api('pdf.save') : await api('pdf.pickSave');
       if (saved.canceled) return false;
+      window.frame?.setOpenDocumentPath?.(tabKey, saved.doc.path || '');
       setDoc(saved.doc);
       return true;
     } catch (err) {
@@ -1085,6 +1090,7 @@ export default function EditorPage({
       await flushInk();
       const saved = await api('pdf.pickSave');
       if (saved.canceled) return false;
+      window.frame?.setOpenDocumentPath?.(tabKey, saved.doc.path || '');
       setDoc(saved.doc);
       return true;
     } catch (err) {
@@ -1110,7 +1116,7 @@ export default function EditorPage({
       const created = await api('pdf.new');
       if (requestId.current !== token) return;
       await showDocument(created.doc ?? closed.doc ?? EMPTY_DOC, 0, { fitWidth: true });
-      setPasswordPath('');
+      cancelPassword();
     } catch (err) {
       setError(err instanceof Error ? err.message : '문서를 닫지 못했습니다.');
     }
@@ -1248,6 +1254,9 @@ export default function EditorPage({
    */
   async function openFileTarget(filePath, { separate = false, openInNewWindow, waitForRender = true } = {}) {
     const native = window.frame;
+    if (native?.focusOpenDocument ? await native.focusOpenDocument(filePath) : onFocusOpenTab?.(filePath)) {
+      return true;
+    }
     // 새 탭/창에 들어간 파일과 비밀번호 대기 중인 파일도 이미 이 탭을 사용 중이다.
     if (separate || openInPlacePendingRef.current || passwordPathRef.current || !isEffectivelyEmpty(docRef.current)) {
       if ((openInNewWindow ?? (await readOpenTarget())) && native?.openDocumentWindow) {
@@ -1257,8 +1266,7 @@ export default function EditorPage({
       }
       // 새 탭: 현재 탭은 그대로 두고 이 창에 탭을 하나 더 만든다. 수정 확인은 필요 없다.
       if (onOpenInNewTab) {
-        onOpenInNewTab(filePath);
-        void native?.focusWindow?.();
+        if (await onOpenInNewTab(filePath)) void native?.focusWindow?.();
         return true;
       }
       if (separate) return false;
@@ -1269,31 +1277,42 @@ export default function EditorPage({
       });
       if (!proceed) return 'cancelled';
     }
-    const ok = await openRecent(filePath, waitForRender);
-    if (ok) void native?.focusWindow?.();
-    return ok;
+    return openRecent(filePath, waitForRender, true);
   }
 
   /** @returns {Promise<boolean>} */
-  async function openRecent(filePath, waitForRender = true) {
+  async function openRecent(filePath, waitForRender = true, focusOnOpen = false) {
+    const native = window.frame;
     openInPlacePendingRef.current = true;
     setError('');
+    let reserved = false;
+    let awaitingPassword = false;
     try {
+      if (native?.reserveDocumentOpen) {
+        reserved = await native.reserveDocumentOpen(tabKey, filePath);
+        // Request raced another tab/window while it was opening the same PDF.
+        if (!reserved) return true;
+      }
       const opened = await api('pdf.open', { path: filePath });
       if (opened.needsPassword) {
+        awaitingPassword = true;
         setPasswordPath(filePath);
         setPasswordRejected(Boolean(opened.rejected));
-        void window.frame?.focusWindow?.();
+        void native?.focusWindow?.();
         return true;
       }
+      native?.finishDocumentOpen?.(tabKey, filePath, opened.doc?.path || '');
+      reserved = false;
       const render = showDocument(opened.doc, 0, { fitWidth: true });
       if (waitForRender) await render;
       else void render.catch((err) => setError(err instanceof Error ? err.message : '페이지를 그리지 못했습니다.'));
+      if (focusOnOpen) void native?.focusWindow?.();
       return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : '최근 파일을 열지 못했습니다.');
       return false;
     } finally {
+      if (reserved && !awaitingPassword) native?.finishDocumentOpen?.(tabKey, filePath);
       openInPlacePendingRef.current = false;
     }
   }
@@ -2289,10 +2308,15 @@ export default function EditorPage({
   useEffect(() => {
     onDocChange?.(tabKey, {
       name: doc.path ? doc.name : passwordPath?.split(/[\\/]/).pop() || '빈 문서(noname)',
+      path: doc.path || (passwordWaiterRef.current ? '' : passwordPath),
       open: Boolean(doc.open),
       modified: Boolean(doc.modified),
     });
   }, [onDocChange, tabKey, doc.open, doc.name, doc.path, doc.modified, passwordPath]);
+
+  useEffect(() => {
+    window.frame?.setOpenDocumentPath?.(tabKey, doc.path || '');
+  }, [tabKey, doc.path]);
 
   // 하단 단추가 접히기 직전에서 창 줄이기가 멈추도록 창 최소 너비를 알린다. 값은 항상 같다(왼쪽 칸 고정 + 단추 줄).
   useEffect(() => {
