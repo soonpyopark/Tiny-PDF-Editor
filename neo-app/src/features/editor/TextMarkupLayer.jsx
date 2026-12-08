@@ -65,7 +65,7 @@ function visibleBoxOf(element) {
 function ColorGroup({ label, kind, disabled, onPick }) {
   return (
     <div className="flex shrink-0 items-center gap-1">
-      <span className="w-12 shrink-0 whitespace-nowrap px-1 text-[12px] font-medium text-slate-600">{label}</span>
+      <span className="w-12 shrink-0 whitespace-nowrap pl-2 text-[12px] font-medium text-slate-600">{label}</span>
       {paletteOf(kind).map((color) => (
         <button
           key={color.id}
@@ -74,7 +74,7 @@ function ColorGroup({ label, kind, disabled, onPick }) {
           title={`${label} - ${color.label}`}
           aria-label={`${label} ${color.label}`}
           onClick={() => onPick(kind, color.id)}
-          className="h-3 w-3 rounded-full border border-slate-300 hover:scale-110 disabled:opacity-40"
+          className="h-3 w-3 rounded-none border border-slate-300 hover:scale-110 disabled:opacity-40"
           style={{ backgroundColor: color.hex }}
         />
       ))}
@@ -89,7 +89,6 @@ const SELECTION_MENU_TITLE = '본문 도구';
 
 /**
  * 드래그 선택 뒤 도구 모음과 우클릭 메뉴가 함께 쓰는 본문. 두 곳이 항상 같은 구성이 되도록 한 군데에서 만든다.
- * 텍스트 복사 바로 아래에 페이지 OCR을 둔다.
  */
 function SelectionMenuBody({ hasSelection, busy, onPick, onCopy, onClear, onRemove, onPageAction }) {
   return (
@@ -125,20 +124,20 @@ function SelectionMenuBody({ hasSelection, busy, onPick, onCopy, onClear, onRemo
         type="button"
         role="menuitem"
         disabled={busy}
-        onClick={() => onPageAction?.('ocr')}
+        onClick={onRemove}
         className={pageActionBtnClass}
       >
-        이 페이지 OCR 실행
+        이 위치의 형광펜·밑줄 지우기
       </button>
       <span className="h-px w-full bg-slate-200" />
       <button
         type="button"
         role="menuitem"
         disabled={busy}
-        onClick={onRemove}
+        onClick={() => onPageAction?.('ocr')}
         className={pageActionBtnClass}
       >
-        이 위치의 형광펜·밑줄 지우기
+        이 페이지 OCR 실행
       </button>
       <span className="h-px w-full bg-slate-200" />
       <button

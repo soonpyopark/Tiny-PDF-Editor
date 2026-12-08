@@ -45,6 +45,10 @@ const MIN_CONTENT_WIDTH = SIDE_FOOTER_WIDTH + FOOTER_CONTROLS_MIN_WIDTH;
 
 /** 본문 가운데 진행 안내에 보여 줄 "3 / 20" 과 처리 중인 대상 이름. */
 function progressDetail(progress) {
+  if (progress.op === 'hwpExport') return { count: progress.label, name: progress.note };
+  if (progress.op === 'insertThumbnails') {
+    return { count: `${progress.current} / ${progress.total}쪽`, name: progress.note };
+  }
   if (!progress.total) return { count: '', name: progress.note || '' };
   if (progress.op === 'insert') {
     return {
@@ -209,7 +213,9 @@ export default function EditorPage({
       if (payload.message) {
         appendTerminal(payload.message);
         // 쪽·파일 수를 아직 모르는 단계(준비 중 등)에서는 최근 로그를 안내 카드에 보여 준다.
-        setProgress((prev) => (prev ? { ...prev, note: String(payload.message).trim() } : prev));
+        setProgress((prev) => (prev && prev.op !== 'hwpExport' && prev.op !== 'insertThumbnails'
+          ? { ...prev, note: String(payload.message).trim() }
+          : prev));
       }
       const p = payload.progress;
       if (!p) return;
@@ -652,18 +658,19 @@ export default function EditorPage({
       }
       for (let i = 0; i < nextDoc.pageCount; i += 1) {
         if (requestId.current !== token) return;
-        let image;
         try {
-          image = await api('pdf.render', { index: i, thumb: true });
+          const image = await api('pdf.render', { index: i, thumb: true });
+          if (requestId.current !== token) return;
+          setThumbs((prev) => {
+            const copy = prev.slice();
+            copy[i] = `data:image/png;base64,${image.png}`;
+            return copy;
+          });
         } catch {
-          continue;
+          // 한 쪽을 그리지 못해도 나머지 썸네일은 계속 채운다.
         }
         if (requestId.current !== token) return;
-        setThumbs((prev) => {
-          const copy = prev.slice();
-          copy[i] = `data:image/png;base64,${image.png}`;
-          return copy;
-        });
+        options.onThumbnailProcessed?.(i + 1);
       }
     },
     [loadPage, measureOpenFitZoom],
@@ -810,7 +817,7 @@ export default function EditorPage({
   }
 
   /** 경로를 받아(필요하면 비밀번호를 모은 뒤) 문서에 끼워 넣는다. */
-  async function insertPathsAt(rawPaths, atIndex) {
+  async function insertPathsAt(rawPaths, atIndex, { trackThumbnails = false } = {}) {
     const prepared = await collectPasswordsForInsert(rawPaths);
     if (!prepared.paths.length) {
       if (prepared.skipped) {
@@ -833,15 +840,34 @@ export default function EditorPage({
       if (result.canceled) return;
       if (result.needsPassword) {
         // 검사 후에도 암호가 틀리거나 빠진 경우. 이미 들어간 쪽이 있으면 화면에 맞춘다.
-        if (result.doc) await applyDocResult(result, atIndex);
+        if (result.doc) await showInsertedDocument(result, atIndex, trackThumbnails);
         setToast({
           message: `${String(result.path || '').split(/[\\/]/).pop() || '파일'}은 비밀번호가 필요해 추가하지 못했습니다.`,
           type: 'warning',
         });
         return;
       }
-      await applyDocResult(result, atIndex);
+      await showInsertedDocument(result, atIndex, trackThumbnails);
       noticeStopped(result);
+    });
+  }
+
+  async function showInsertedDocument(result, atIndex, trackThumbnails) {
+    const total = result.doc?.pageCount || 0;
+    if (!trackThumbnails || !result.added || !total || result.stopped || cancelRequestedRef.current) {
+      await applyDocResult(result, atIndex);
+      return;
+    }
+
+    // 삽입은 이미 끝났고 이제 실제 썸네일을 한 쪽씩 그린다. 기존 쪽도 새 순서에 맞춰 다시 그린다.
+    setProgress((prev) => prev && {
+      ...prev, op: 'insertThumbnails', title: '썸네일 생성 중', current: 0, total, note: '전체 문서',
+    });
+    appendTerminal(`> 썸네일 생성 중 (${total}쪽)`);
+    await applyDocResult(result, atIndex, {
+      onThumbnailProcessed: (current) => setProgress((prev) =>
+        prev?.op === 'insertThumbnails' ? { ...prev, current } : prev,
+      ),
     });
   }
 
@@ -1090,13 +1116,13 @@ export default function EditorPage({
     }
   }
 
-  async function applyDocResult(result, preferredIndex = pageIndex) {
+  async function applyDocResult(result, preferredIndex = pageIndex, options) {
     if (!result?.doc?.open) {
       await showDocument(EMPTY_DOC);
       return;
     }
     const nextIndex = Math.max(0, Math.min(preferredIndex, (result.doc.pageCount || 1) - 1));
-    await showDocument(result.doc, nextIndex);
+    await showDocument(result.doc, nextIndex, options);
   }
 
   // 형광펜·밑줄 추가/삭제 뒤: 뷰어 스크롤과 쪽 위치는 그대로 두고 쪽 그림, 썸네일, 목록만 다시 만든다.
@@ -1306,57 +1332,39 @@ export default function EditorPage({
     await deletePages([pageIndex]);
   }
 
+  async function insertThumbnailFiles(paths, atIndex) {
+    const hwpFiles = paths.filter((path) => /\.hwpx?$/i.test(path));
+    if (!hwpFiles.length) {
+      await insertPathsAt(paths, atIndex);
+      return;
+    }
+
+    const convertedPdfs = [];
+    await withProgress({ op: 'hwpExport', title: '한컴 한글에서 PDF 저장 중', immediate: true }, async () => {
+      for (const [index, source] of hwpFiles.entries()) {
+        if (cancelRequestedRef.current) break;
+        const name = source.split(/[\\/]/).pop();
+        const count = `${index + 1} / ${hwpFiles.length}`;
+        setProgress((prev) => prev && { ...prev, label: `${count}개 파일`, note: name });
+        appendTerminal(`(${count}) ${name}`);
+        const result = await api('pdf.hwpConvertQuick', { source });
+        convertedPdfs.push(result.path);
+      }
+    });
+    // 한컴 저장은 중간에 끊을 수 없으므로, 마지막 파일을 저장하는 중에 취소해도 삽입하지 않는다.
+    if (cancelRequestedRef.current) {
+      setToast({ message: '취소했습니다. 파일은 추가되지 않았습니다.', type: 'info' });
+      return;
+    }
+    const otherFiles = paths.filter((path) => !/\.hwpx?$/i.test(path));
+    await insertPathsAt([...convertedPdfs, ...otherFiles], atIndex, { trackThumbnails: true });
+  }
+
   async function handleThumbAction(action) {
     const indices = Array.isArray(action.indices) ? action.indices.map(Number) : [];
     const targetIndex = Number.isInteger(action.targetIndex) ? action.targetIndex : pageIndex + 1;
     setError('');
     try {
-      // HWP/HWPX 파일을 분리: 자동 변환 후 결과 PDF와 나머지 파일을 함께 추가
-      if (action.type === 'insertFiles' && action.paths?.length) {
-        const hwpFiles = [];
-        const otherFiles = [];
-        for (const filePath of action.paths) {
-          const ext = filePath.toLowerCase().slice((filePath.lastIndexOf('.') - 1 >>> 0) + 2);
-          if (ext === 'hwp' || ext === 'hwpx') {
-            hwpFiles.push(filePath);
-          } else {
-            otherFiles.push(filePath);
-          }
-        }
-        // HWP 파일을 자동 변환
-        if (hwpFiles.length) {
-          try {
-            const convertedPdfs = [];
-            let stopped = false;
-            await withProgress({ op: 'hwpConvert', title: '한글 문서 변환 중', immediate: true }, async () => {
-              for (let k = 0; k < hwpFiles.length; k += 1) {
-                // 한글 변환은 중간에 끊을 수 없어서, 취소는 지금 파일이 끝난 뒤 다음 파일부터 멈춘다.
-                if (cancelRequestedRef.current) {
-                  stopped = true;
-                  break;
-                }
-                const hwpPath = hwpFiles[k];
-                const name = hwpPath.split(/[\\/]/).pop();
-                setProgress((prev) => (prev ? { ...prev, current: k, total: hwpFiles.length, label: `${k + 1} / ${hwpFiles.length}`, note: name } : prev));
-                appendTerminal(`(${k + 1}/${hwpFiles.length}) ${name}`);
-                const result = await api('pdf.hwpConvertQuick', { source: hwpPath });
-                convertedPdfs.push(result.path);
-              }
-            });
-            if (stopped) {
-              setToast({ message: '취소했습니다. 파일은 추가되지 않았습니다.', type: 'info' });
-              return;
-            }
-            // 변환된 PDF + 나머지 파일을 모두 추가
-            action.paths = [...convertedPdfs, ...otherFiles];
-            if (!action.paths.length) return;
-          } catch (err) {
-            const message = err instanceof Error ? err.message : '한글 문서 변환에 실패했습니다.';
-            setError(message);
-            return;
-          }
-        }
-      }
       switch (action.type) {
         case 'delete':
           await deletePages(indices);
@@ -1386,7 +1394,7 @@ export default function EditorPage({
             if (picked.canceled || !picked.paths?.length) return;
             await insertPathsAt(picked.paths, targetIndex);
           } else {
-            await insertPathsAt(paths, targetIndex);
+            await insertThumbnailFiles(paths, targetIndex);
           }
           return;
         }
@@ -2345,6 +2353,7 @@ export default function EditorPage({
     progress?.op === 'insert' && progress.total > 0
       ? { at: progress.at, count: Math.max(0, progress.total - progress.current) }
       : null;
+  const progressInfo = progress ? progressDetail(progress) : null;
   const statusHint = busy
     ? busy
     : doc.open
@@ -2562,12 +2571,18 @@ export default function EditorPage({
                   {progress.cancelling ? `${progress.title} - 취소하는 중...` : progress.title}
                 </div>
                 <div className="mt-1 flex h-4 items-center justify-center gap-2 text-xs text-slate-500">
-                  <span className="shrink-0">{progressDetail(progress).count}</span>
-                  <span className="min-w-0 truncate" title={progressDetail(progress).name}>
-                    {progressDetail(progress).name}
+                  <span className="shrink-0">{progressInfo.count}</span>
+                  <span className="min-w-0 truncate" title={progressInfo.name}>
+                    {progressInfo.name}
                   </span>
                 </div>
-                <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
+                <div
+                  className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-slate-200"
+                  role="progressbar"
+                  aria-label={progress.title}
+                  aria-valuemax={progress.total || undefined}
+                  aria-valuenow={progress.total ? progress.current : undefined}
+                >
                   <div
                     data-progress-bar="1"
                     className={`h-full bg-app-accent transition-[width] duration-200 ${progress.total ? '' : 'animate-pulse'}`}
@@ -2575,15 +2590,17 @@ export default function EditorPage({
                   />
                 </div>
                 <div className="mt-3 flex items-center justify-center gap-2">
-                  <button
-                    type="button"
-                    data-progress-cancel="1"
-                    className="h-7 rounded border border-slate-300 bg-white px-3 text-xs text-slate-700 hover:bg-slate-100 disabled:opacity-50"
-                    disabled={progress.cancelling}
-                    onClick={cancelProgress}
-                  >
-                    취소
-                  </button>
+                  {progress.op !== 'insertThumbnails' && (
+                    <button
+                      type="button"
+                      data-progress-cancel="1"
+                      className="h-7 rounded border border-slate-300 bg-white px-3 text-xs text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                      disabled={progress.cancelling}
+                      onClick={cancelProgress}
+                    >
+                      취소
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="h-7 rounded px-2 text-xs text-slate-500 hover:bg-slate-100"

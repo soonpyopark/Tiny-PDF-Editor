@@ -9,7 +9,7 @@ from pathlib import Path
 import pymupdf as fitz
 
 from pdf_editor.document import PdfDocument
-from pdf_editor.ocr import apply_ocr_lines
+from pdf_editor.ocr import _mark_ocr_box, apply_ocr_lines
 from pdf_editor.ocr_engine import OcrLine
 
 
@@ -183,6 +183,52 @@ class TextSelectionTests(unittest.TestCase):
             right = max(x + w for x, _y, w, _h in rects)
             self.assertLessEqual(right, ocr_right + 1.0)
             doc.close()
+
+    def test_existing_unspaced_ocr_selects_inside_a_word_and_preserves_markup_text(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _blank_pdf(tmp)
+            # On an existing OCR page, the first invisible character is wider
+            # than its visible counterpart and MuPDF treats the line as one word.
+            with fitz.open(path) as source:
+                page = source[0]
+                page.insert_text((80, 120), "리삶에직접적인영향", fontname="korea", fontsize=16, render_mode=3)
+                page.insert_text((80, 165), "Native selection", fontsize=12)
+                _mark_ocr_box(page, fitz.Rect(80, 105, 170, 125))
+                self.assertEqual(page.get_text("words")[0][4], "리삶에직접적인영향")
+                source.saveIncr()
+
+            doc = _open(path)
+            try:
+                start = fitz.Point(94, 115)
+                end = fitz.Point(105, 115)
+                for anchor, cursor in ((start, end), (end, start)):
+                    page_rect, rects, text, units = doc.get_text_block_selection(0, anchor, cursor, 1.0)
+                    self.assertEqual(text, "삶에")
+                    self.assertEqual(len(rects), 1)
+                    self.assertAlmostEqual(rects[0][0], 90, delta=1)
+                    self.assertAlmostEqual(rects[0][0] + rects[0][2], 110, delta=1)
+
+                self.assertTrue(doc.add_text_underline(0, page_rect, (1, 0.7, 0), selected_words=units))
+                self.assertEqual([entry.text for entry in doc.get_text_markup_entries()], ["삶에"])
+                _, _, text, _ = doc.get_text_block_selection(
+                    0, fitz.Point(85, 160), fitz.Point(96, 160), 1.0
+                )
+                self.assertEqual(text, "Native")
+            finally:
+                doc.close()
+
+    def test_ocr_character_selection_preserves_spaces_between_words(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            doc = _open(_blank_pdf(tmp))
+            try:
+                lines = [OcrLine(text="리 삶에 직접적인", x=40, y=100, w=120, h=16, conf=0.9)]
+                self.assertEqual(apply_ocr_lines(doc, 0, lines, 1.0), 1)
+                _, _, text, _ = doc.get_text_block_selection(
+                    0, fitz.Point(72, 108), fitz.Point(155, 108), 1.0
+                )
+                self.assertEqual(text, "삶에 직접적인")
+            finally:
+                doc.close()
 
 
 if __name__ == "__main__":

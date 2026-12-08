@@ -15,7 +15,7 @@ Tiny PDF Editor - neo 저장소 안의 Electron + React 화면입니다. 편집 
 | `npm run build:release` | Windows MSI + portable zip → `release/` |
 | `npm run build:release:mac` | macOS dmg + zip → `release/` (macOS 에서만 실행 가능) |
 | `npm run version:bump` | 배포 버전 +1 (`APP_VERSION` `1.0.0.N`, `package.json` `1.0.0-N`). 옵션: `--set=1.1.0.0` `--sync` |
-| `npm run publish:release` | 태그 `v1.0.0-N` + push + GitHub Release(msi·zip 업로드) + 직전 릴리스 본문을 「이전 버전 이력」으로 이어 붙인 뒤 **이전 릴리스·태그 삭제**. 옵션: `--notes-file=` `--dry-run` `--keep-previous` |
+| `npm run publish:release` | 태그 `v1.0.0-N` + push + GitHub Release(msi·zip 업로드) 후 **이전 릴리스·태그 삭제**. 새 릴리스의 `--notes-file=`에는 이번 변경, 이전 릴리스가 있을 때 `--history-summary-file=`에는 `### v1.0.0.8~v1.0.1.7` 같은 범위 제목과 핵심 요약만 작성. 옵션: `--dry-run` `--keep-previous` |
 | `npm run update:all` | npm(메이저 포함 `@latest`)·Electron·Python·OCR 모델(upstream 해시 바뀌면 핀 갱신) 최신화. 옵션: `--skip-git` `--skip-npm` `--skip-python` `--skip-ocr` `--skip-majors` `--build` |
 | `npm run build:update_all` | 최신화 + `build:release` (Windows). `update_all.bat` 으로도 실행 가능 (로그: `.cache/logs/update-all.log`) |
 | `npm run build:update_all:mac` | 최신화 + `build:release:mac` (macOS) |

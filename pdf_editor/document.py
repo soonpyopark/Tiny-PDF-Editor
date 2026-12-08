@@ -2097,22 +2097,26 @@ class PdfDocument:
         if not words:
             return ""
         lines: list[str] = []
-        current_line: tuple[int, int] | None = None
         parts: list[str] = []
+        previous = None
         for word in words:
-            line_id = PdfDocument._word_line_id(word)
             token = str(word[4]).strip()
             if not token:
                 continue
-            if line_id != current_line:
-                if parts:
-                    lines.append(" ".join(parts))
-                parts = [token]
-                current_line = line_id
-            else:
-                parts.append(token)
+            if previous is not None:
+                if PdfDocument._word_line_id(word) != PdfDocument._word_line_id(previous):
+                    lines.append("".join(parts))
+                    parts = []
+                elif not (
+                    len(word) > 8 and len(previous) > 8
+                    and word[5:7] == previous[5:7]
+                    and word[7] == previous[7] + 1 and not word[8]
+                ):
+                    parts.append(" ")
+            parts.append(token)
+            previous = word
         if parts:
-            lines.append(" ".join(parts))
+            lines.append("".join(parts))
         return "\n".join(lines)
 
     @staticmethod
@@ -2131,18 +2135,24 @@ class PdfDocument:
         return "".join(result)
 
     @staticmethod
-    def _words_from_highlight_quads(page, quad_rects: list[fitz.Rect]) -> list:
+    def _words_from_highlight_quads(words: list, quad_rects: list[fitz.Rect]) -> list:
         if not quad_rects:
             return []
         matched: list = []
         seen: set[tuple[int, int, int]] = set()
-        for word in page.get_text("words"):
+        for word in words:
             word_rect = fitz.Rect(word[:4])
             word_key = PdfDocument._word_sort_key(word)
             if word_key in seen:
                 continue
             for quad_rect in quad_rects:
-                if word_rect.intersects(quad_rect):
+                # Rectangles written to PDF may round at a shared character
+                # edge; an intersection alone would pick up its neighbor.
+                hit = (
+                    quad_rect.contains(PdfDocument._rect_center(word_rect))
+                    if len(word) > 8 else word_rect.intersects(quad_rect)
+                )
+                if hit:
                     seen.add(word_key)
                     matched.append(word)
                     break
@@ -2242,6 +2252,78 @@ class PdfDocument:
         return rects
 
     @staticmethod
+    def _text_selection_units(page, ocr_rects: list[fitz.Rect]) -> list:
+        """Use character boxes for marked OCR lines; leave native words intact."""
+        if not ocr_rects:
+            return page.get_text("words")
+        # A shared TextPage keeps the block/line IDs identical in both views.
+        text_page = page.get_textpage(flags=fitz.TEXTFLAGS_WORDS)
+        words = page.get_text("words", textpage=text_page)
+        if not words:
+            return words
+
+        replacements = {}
+        claimed_boxes: dict[int, tuple[int, int]] = {}
+        ambiguous_boxes: set[int] = set()
+        for block in page.get_text("rawdict", textpage=text_page)["blocks"]:
+            for line_index, line in enumerate(block.get("lines", [])):
+                spans = line["spans"]
+                if (
+                    not spans or line["wmode"] != 0 or line["dir"][0] < 0.99
+                    or any(span.get("alpha") != 0 or span.get("bidi") for span in spans)
+                ):
+                    continue
+                chars = [char for span in spans for char in span["chars"]]
+                x0, baseline = spans[0]["origin"]
+                matches = [
+                    (abs(rect.x0 - x0), abs(PdfDocument._rect_center(rect).y - baseline), index)
+                    for index, rect in enumerate(ocr_rects)
+                    if abs(rect.x0 - x0) <= 2 and rect.y0 <= baseline <= rect.y1
+                ]
+                if not chars or not matches:
+                    continue
+                _, _, box_index = min(matches)
+                box = ocr_rects[box_index]
+                raw_right = max(char["bbox"][2] for char in chars)
+                if raw_right <= x0 or box.x1 <= x0:
+                    continue
+                key = (block["number"], line_index)
+                if box_index in claimed_boxes:
+                    ambiguous_boxes.add(box_index)
+                    replacements.pop(claimed_boxes[box_index], None)
+                if box_index in ambiguous_boxes:
+                    continue
+                claimed_boxes[box_index] = key
+                scale = (box.x1 - x0) / (raw_right - x0)
+                _, top, _, bottom = line["bbox"]
+                units = []
+                space_before = False
+                for char in chars:
+                    value = char["c"]
+                    if value.isspace():
+                        space_before = True
+                        continue
+                    left, _, right, _ = char["bbox"]
+                    if left >= right or top >= bottom:
+                        # Keep the original extraction for unsupported geometry.
+                        units = []
+                        break
+                    units.append((
+                        x0 + (left - x0) * scale, top,
+                        x0 + (right - x0) * scale, bottom,
+                        value, *key, len(units), space_before,
+                    ))
+                    space_before = False
+                if units:
+                    replacements[key] = units
+
+        if not replacements:
+            return words
+        return [
+            word for word in words if word[5:7] not in replacements
+        ] + [unit for units in replacements.values() for unit in units]
+
+    @staticmethod
     def _ocr_clip_right_for_words(
         ocr_rects: list[fitz.Rect], words: list
     ) -> float | None:
@@ -2301,8 +2383,11 @@ class PdfDocument:
                 return
             x0 = min(word[0] for word in words_on_line)
             y0 = min(word[1] for word in words_on_line)
-            bound = clip_right
-            if ocr_rects:
+            # Character units already fit their own detector boxes. A page-wide
+            # bound would cut legitimate characters in longer or side columns.
+            fitted_ocr = all(len(word) > 8 for word in words_on_line)
+            bound = None if fitted_ocr else clip_right
+            if ocr_rects and not fitted_ocr:
                 ocr_bound = PdfDocument._ocr_clip_right_for_words(ocr_rects, words_on_line)
                 if ocr_bound is not None:
                     bound = ocr_bound if bound is None else min(bound, ocr_bound)
@@ -2367,7 +2452,8 @@ class PdfDocument:
         if not (0 <= page_index < len(self._doc)):
             return None, [], "", []
         page = self._doc[page_index]
-        words = list(page.get_text("words") or [])
+        ocr_rects = self._ocr_annot_rects(page)
+        words = self._text_selection_units(page, ocr_rects)
         if not words:
             return None, [], "", []
 
@@ -2478,7 +2564,6 @@ class PdfDocument:
         page_rect = fitz.Rect(selected[0][:4])
         # Extra safety: page body column right from non-detached words.
         clip_right = self._body_column_right(self._drop_detached_words(words))
-        ocr_rects = self._ocr_annot_rects(page)
         # Per-line cluster right edges keep OCR glyph boxes from spilling out.
         line_clip: dict[tuple[int, int], float] = {}
         for line, clusters in row_clusters.items():
@@ -2786,10 +2871,12 @@ class PdfDocument:
         return applied
 
     @staticmethod
-    def _markup_text_from_annot(page, annot) -> str:
+    def _markup_text_from_annot(page, annot, selection_units: list | None = None) -> str:
         page_rect = PdfDocument._highlight_annot_page_rect(annot)
         quad_rects = PdfDocument._highlight_annot_quad_rects(annot)
-        words = PdfDocument._words_from_highlight_quads(page, quad_rects)
+        if selection_units is None:
+            selection_units = PdfDocument._text_selection_units(page, PdfDocument._ocr_annot_rects(page))
+        words = PdfDocument._words_from_highlight_quads(selection_units, quad_rects)
         if not words:
             words = PdfDocument._words_in_reading_order(page, page_rect)
             centered = [
@@ -2832,6 +2919,7 @@ class PdfDocument:
 
         for page_index in range(len(self._doc)):
             page = self._doc[page_index]
+            selection_units = None
             for annot in PdfDocument._iter_page_annots(page):
                 annot_type = annot.type[0]
                 if annot_type == fitz.PDF_ANNOT_HIGHLIGHT:
@@ -2842,7 +2930,9 @@ class PdfDocument:
                     default_rgb = (1.0, 0.0, 0.0)
                 else:
                     continue
-                text = self._markup_text_from_annot(page, annot).strip()
+                if selection_units is None:
+                    selection_units = self._text_selection_units(page, self._ocr_annot_rects(page))
+                text = self._markup_text_from_annot(page, annot, selection_units).strip()
                 if not text:
                     continue
                 page_rect = self._highlight_annot_page_rect(annot)
