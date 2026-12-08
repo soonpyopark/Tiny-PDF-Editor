@@ -208,11 +208,6 @@ def format_file_size(num_bytes: int) -> str:
     return f"{num_bytes / 1024:.0f} KB"
 
 
-# 본문 오른쪽 경계(세로 선)를 넘는 선택 사각형을 잘라낼 최대 초과폭(pt).
-# 이보다 크게 넘는 것은 본문 밖의 실제 내용일 수 있어 건드리지 않는다.
-_BODY_EDGE_TRIM_PT = 24.0
-
-
 class PdfDocument:
     """In-memory PDF with page insert, delete, rotate, and export operations."""
 
@@ -1996,6 +1991,39 @@ class PdfDocument:
         return (int(round(PdfDocument._word_visual_y(word) / 6.0)), 0)
 
     @staticmethod
+    def _row_word_clusters(row: list) -> list[list]:
+        """Split one visual row into horizontal clusters separated by a wide gap."""
+        if not row:
+            return []
+        ordered = sorted(row, key=lambda item: float(item[0]))
+        if len(ordered) == 1:
+            return [ordered]
+        heights = sorted(float(item[3] - item[1]) for item in ordered)
+        threshold = max(heights[len(heights) // 2] * 2.0, 1.0)
+        clusters: list[list] = [[ordered[0]]]
+        for prev, cur in zip(ordered, ordered[1:]):
+            if float(cur[0]) - float(prev[2]) > threshold:
+                clusters.append([cur])
+            else:
+                clusters[-1].append(cur)
+        return clusters
+
+    @staticmethod
+    def _main_cluster(clusters: list[list]) -> list:
+        if not clusters:
+            return []
+        return max(clusters, key=lambda c: sum(len(str(item[4])) for item in c))
+
+    @staticmethod
+    def _cluster_containing(clusters: list[list], word) -> list:
+        """Cluster that owns *word*, or the main cluster if it is somehow missing."""
+        wid = id(word)
+        for cluster in clusters:
+            if any(id(item) == wid for item in cluster):
+                return cluster
+        return PdfDocument._main_cluster(clusters)
+
+    @staticmethod
     def _drop_detached_words(words: list) -> list:
         """Remove words split off from their line by a wide horizontal gap.
 
@@ -2011,20 +2039,10 @@ class PdfDocument:
             rows.setdefault(PdfDocument._word_line_id(word), []).append(word)
         detached: set[int] = set()
         for row in rows.values():
-            if len(row) < 2:
-                continue
-            row.sort(key=lambda item: float(item[0]))
-            heights = sorted(float(item[3] - item[1]) for item in row)
-            threshold = max(heights[len(heights) // 2] * 2.0, 1.0)
-            clusters: list[list] = [[row[0]]]
-            for prev, cur in zip(row, row[1:]):
-                if float(cur[0]) - float(prev[2]) > threshold:
-                    clusters.append([cur])
-                else:
-                    clusters[-1].append(cur)
+            clusters = PdfDocument._row_word_clusters(row)
             if len(clusters) < 2:
                 continue
-            main = max(clusters, key=lambda c: sum(len(str(item[4])) for item in c))
+            main = PdfDocument._main_cluster(clusters)
             for cluster in clusters:
                 if cluster is not main:
                     detached.update(id(item) for item in cluster)
@@ -2206,14 +2224,12 @@ class PdfDocument:
 
     @staticmethod
     def _clip_quad_right(x0: float, x1: float, clip_right: float | None) -> float:
-        """Trim a word's right edge to the body column when it only overshoots slightly.
+        """Trim a highlight band's right edge to the body/cluster bound.
 
-        OCR word boxes can run a little past the visible text. A large overshoot is
-        left alone so real wide content is never cut.
+        OCR word boxes often run past the visible glyphs. Always clamp when a
+        bound is known so the selection band does not spill into the margin.
         """
         if clip_right is None or x1 <= clip_right:
-            return x1
-        if x1 - clip_right > _BODY_EDGE_TRIM_PT:
             return x1
         return max(x0, clip_right)
 
@@ -2284,10 +2300,10 @@ class PdfDocument:
     ) -> tuple[fitz.Rect | None, list[tuple[float, float, float, float]], str, list]:
         """Select words line-wise: dragging down/up includes full intermediate lines.
 
-        Selection uses every extractable word (including OCR clusters). Detached
-        margin noise is only trimmed later when building highlight quads via the
-        body-column edge — dropping those clusters here made OCR text on the
-        same row unselectable.
+        Hit-testing still sees every extractable word (so OCR side clusters stay
+        selectable). Once a hit cluster is known, selection on that line stays
+        inside that cluster — same-row margin noise no longer stretches the band.
+        Intermediate full lines use each row's main (body) cluster only.
         """
         if not (0 <= page_index < len(self._doc)):
             return None, [], "", []
@@ -2295,6 +2311,13 @@ class PdfDocument:
         words = list(page.get_text("words") or [])
         if not words:
             return None, [], "", []
+
+        rows: dict[tuple[int, int], list] = {}
+        for word in words:
+            rows.setdefault(self._word_line_id(word), []).append(word)
+        row_clusters = {
+            line: self._row_word_clusters(row) for line, row in rows.items()
+        }
 
         anchor_idx = self._word_index_at_point(words, anchor)
         cursor_idx = self._word_index_at_point(words, cursor)
@@ -2314,12 +2337,38 @@ class PdfDocument:
         word_key = self._word_sort_key
         anchor_line = line_id(anchor_word)
         cursor_line = line_id(cursor_word)
+        anchor_cluster = self._cluster_containing(
+            row_clusters.get(anchor_line, []), anchor_word
+        )
+        cursor_cluster = self._cluster_containing(
+            row_clusters.get(cursor_line, []), cursor_word
+        )
         selected: list = []
 
+        def allow_on_line(line, word, *, end_cluster: list | None = None) -> bool:
+            clusters = row_clusters.get(line, [])
+            if end_cluster is not None:
+                allowed = end_cluster
+            else:
+                allowed = self._main_cluster(clusters) if clusters else []
+            if not allowed:
+                return True
+            allowed_ids = {id(item) for item in allowed}
+            return id(word) in allowed_ids
+
         if anchor_line == cursor_line:
+            # Same visual row: stay inside the cluster the drag started on so a
+            # drag into the margin does not pull in detached OCR noise.
+            cluster = anchor_cluster or cursor_cluster
             lo_key, hi_key = sorted((word_key(anchor_word), word_key(cursor_word)))
+            if cluster:
+                cluster_keys = [word_key(item) for item in cluster]
+                lo_key = max(lo_key, min(cluster_keys))
+                hi_key = min(hi_key, max(cluster_keys))
             for word in words:
                 if line_id(word) != anchor_line:
+                    continue
+                if not allow_on_line(anchor_line, word, end_cluster=cluster):
                     continue
                 current_key = word_key(word)
                 if lo_key <= current_key <= hi_key:
@@ -2331,13 +2380,18 @@ class PdfDocument:
                 current_line = line_id(word)
                 current_key = word_key(word)
                 if current_line == anchor_line:
-                    if current_key >= anchor_key:
+                    if current_key >= anchor_key and allow_on_line(
+                        current_line, word, end_cluster=anchor_cluster
+                    ):
                         selected.append(word)
                 elif current_line == cursor_line:
-                    if current_key <= cursor_key:
+                    if current_key <= cursor_key and allow_on_line(
+                        current_line, word, end_cluster=cursor_cluster
+                    ):
                         selected.append(word)
                 elif anchor_line < current_line < cursor_line:
-                    selected.append(word)
+                    if allow_on_line(current_line, word):
+                        selected.append(word)
         else:
             anchor_key = word_key(anchor_word)
             cursor_key = word_key(cursor_word)
@@ -2345,27 +2399,51 @@ class PdfDocument:
                 current_line = line_id(word)
                 current_key = word_key(word)
                 if current_line == cursor_line:
-                    if current_key >= cursor_key:
+                    if current_key >= cursor_key and allow_on_line(
+                        current_line, word, end_cluster=cursor_cluster
+                    ):
                         selected.append(word)
                 elif current_line == anchor_line:
-                    if current_key <= anchor_key:
+                    if current_key <= anchor_key and allow_on_line(
+                        current_line, word, end_cluster=anchor_cluster
+                    ):
                         selected.append(word)
                 elif cursor_line < current_line < anchor_line:
-                    selected.append(word)
+                    if allow_on_line(current_line, word):
+                        selected.append(word)
 
         if not selected:
             return None, [], "", []
 
         selected.sort(key=word_key)
         page_rect = fitz.Rect(selected[0][:4])
-        # Body-edge trim still ignores detached margin noise; selection itself does not.
+        # Extra safety: page body column right from non-detached words.
         clip_right = self._body_column_right(self._drop_detached_words(words))
-        highlight_rects = self._markup_highlight_rects_from_words(
-            selected, zoom, clip_right
-        )
+        # Per-line cluster right edges keep OCR glyph boxes from spilling out.
+        line_clip: dict[tuple[int, int], float] = {}
+        for line, clusters in row_clusters.items():
+            main = self._main_cluster(clusters)
+            if not main:
+                continue
+            line_clip[line] = max(float(item[2]) for item in main)
+        highlight_rects: list[tuple[float, float, float, float]] = []
+        for line, group in self._group_words_by_line(selected).items():
+            bound = line_clip.get(line)
+            if clip_right is not None:
+                bound = clip_right if bound is None else min(bound, clip_right)
+            highlight_rects.extend(
+                self._markup_highlight_rects_from_words(group, zoom, bound)
+            )
         for x, y, w, h in highlight_rects:
             page_rect |= fitz.Rect(x / zoom, y / zoom, (x + w) / zoom, (y + h) / zoom)
         return page_rect, highlight_rects, self._selection_text_from_words(selected), selected
+
+    @staticmethod
+    def _group_words_by_line(words: list) -> dict[tuple[int, int], list]:
+        groups: dict[tuple[int, int], list] = {}
+        for word in words:
+            groups.setdefault(PdfDocument._word_line_id(word), []).append(word)
+        return groups
 
     def get_word_highlight_rects(
         self, index: int, rect: fitz.Rect, zoom: float

@@ -114,6 +114,43 @@ class TextSelectionTests(unittest.TestCase):
             self.assertEqual(len(selected), 1)
             doc.close()
 
+    def test_same_row_drag_stays_in_hit_cluster(self):
+        """Body drag on a row must not stretch into a detached margin OCR cluster."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _blank_pdf(tmp)
+            doc = _open(path)
+            zoom = 180 / 72
+            lines = [
+                OcrLine(
+                    text="본문 왼쪽 글자",
+                    x=40 * zoom,
+                    y=120 * zoom,
+                    w=120 * zoom,
+                    h=16 * zoom,
+                    conf=0.95,
+                ),
+                OcrLine(
+                    text="여백잡음",
+                    x=420 * zoom,
+                    y=120 * zoom,
+                    w=60 * zoom,
+                    h=16 * zoom,
+                    conf=0.5,
+                ),
+            ]
+            self.assertEqual(apply_ocr_lines(doc, 0, lines, zoom), 2)
+            _pr, rects, text, selected = doc.get_text_block_selection(
+                0, fitz.Point(45, 128), fitz.Point(150, 128), 1.0
+            )
+            self.assertIsNotNone(_pr)
+            self.assertIn("본문", text)
+            self.assertNotIn("여백잡음", text)
+            self.assertTrue(selected)
+            # Highlight band must not reach the margin cluster.
+            right = max(x + w for x, _y, w, _h in rects)
+            self.assertLess(right, 400)
+            doc.close()
+
 
 if __name__ == "__main__":
     unittest.main()
