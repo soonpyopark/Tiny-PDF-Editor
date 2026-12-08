@@ -369,6 +369,7 @@ export default function EditorPage({
   pageSizesRef.current = pageSizes;
   const docRef = useRef(doc);
   docRef.current = doc;
+  const pendingOpenFitWidthRef = useRef(0);
   /** 키보드 쪽 이동(goTo) — keydown 리스너가 최신 함수를 쓰도록 ref 로 둔다. */
   const goToRef = useRef(/** @type {(index: number) => void} */ (() => {}));
   const scrollRafRef = useRef(0);
@@ -557,10 +558,28 @@ export default function EditorPage({
     return true;
   }
 
+  const measureOpenFitZoom = useCallback((pageWidth) => {
+    const width = viewRef.current?.clientWidth || 0;
+    if (!width || pageWidth <= 0) return null;
+    const availW = Math.max(80, width - 48) / (facing ? 2 : 1);
+    return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round((availW / pageWidth) * 100) / 100));
+  }, [facing]);
+
+  // 여러 탭을 열면 아직 보이지 않는 탭도 문서를 읽는다. 처음 표시될 때 실제 너비에 맞춘다.
+  useLayoutEffect(() => {
+    if (!active || !pendingOpenFitWidthRef.current) return;
+    const nextZoom = measureOpenFitZoom(pendingOpenFitWidthRef.current);
+    if (nextZoom == null) return;
+    pendingOpenFitWidthRef.current = 0;
+    zoomRef.current = nextZoom;
+    setZoom(nextZoom);
+  }, [active, measureOpenFitZoom]);
+
   const showDocument = useCallback(
     async (nextDoc, index = 0, options = {}) => {
       const fitWidthOnOpen = options.fitWidth === true;
       const token = ++requestId.current;
+      pendingOpenFitWidthRef.current = 0;
       // loadPage 가 렌더 전에 바로 이어지므로, 쪽 수가 바뀐 새 문서를 ref 에 먼저 반영한다(삭제 뒤 옛 쪽 번호를 그리다 실패하지 않게).
       docRef.current = nextDoc;
       setDoc(nextDoc);
@@ -600,13 +619,13 @@ export default function EditorPage({
           setPageSizes([]);
         }
         const [ptW] = sizes[index] ?? FALLBACK_PAGE_PT;
-        const view = viewRef.current;
-        if (view && ptW > 0) {
-          const pad = 48;
-          const availW = Math.max(80, view.clientWidth - pad) / (facing ? 2 : 1);
-          renderZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round((availW / ptW) * 100) / 100));
-          zoomRef.current = renderZoom;
-          setZoom(renderZoom);
+        const fitZoom = measureOpenFitZoom(ptW);
+        if (fitZoom == null) {
+          pendingOpenFitWidthRef.current = ptW;
+        } else {
+          renderZoom = fitZoom;
+          zoomRef.current = fitZoom;
+          setZoom(fitZoom);
         }
       } else {
         void api('pdf.pageSizes')
@@ -640,19 +659,43 @@ export default function EditorPage({
         });
       }
     },
-    [facing, loadPage],
+    [loadPage, measureOpenFitZoom],
   );
 
+  const openingPickedRef = useRef(false);
   async function openPicked() {
+    if (openingPickedRef.current) return;
+    openingPickedRef.current = true;
     setError('');
     setPasswordPath('');
     setPasswordRejected(false);
     try {
       const picked = await api('pdf.pickPath');
       if (picked.canceled) return;
-      await openFileTarget(picked.path);
+      const paths = picked.paths ?? (picked.path ? [picked.path] : []);
+      if (paths.length === 1) {
+        await openFileTarget(paths[0]);
+      } else if (paths.length > 1) {
+        const openInNewWindow = await readOpenTarget();
+        const errors = [];
+        for (const [index, path] of paths.entries()) {
+          try {
+            // 첫 파일만 이 탭을 재사용한다. 실패하거나 비밀번호를 기다려도 다음 파일은 별도로 연다.
+            const result = await openFileTarget(path, { separate: index > 0, openInNewWindow, waitForRender: false });
+            if (result === 'cancelled') break;
+            if (result === false) errors.push(path);
+          } catch (err) {
+            errors.push(`${path}\n${err instanceof Error ? err.message : '파일을 열지 못했습니다.'}`);
+          }
+        }
+        if (errors.length) {
+          void dialog.alert({ title: '열지 못한 파일', body: errors.join('\n\n') });
+        }
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : '파일을 열지 못했습니다.');
+    } finally {
+      openingPickedRef.current = false;
     }
   }
 
@@ -1146,10 +1189,6 @@ export default function EditorPage({
   }
 
   /**
-   * 원본 _open_paths: 문서가 열려 있고 '새 창으로 열기'이면 새 창에서 연다.
-   * 그 밖에는 이 창에서 연다. 브라우저(창 기능 없음)는 항상 이 창에서 연다.
-   */
-  /**
    * 원본 _is_effectively_empty: 경로·수정·페이지가 없는 문서는 빈 문서로 본다.
    * 엔진은 빈 문서도 open: true 로 돌려주므로 open 만으로 판단하면 안 된다.
    */
@@ -1157,28 +1196,26 @@ export default function EditorPage({
     return !current.open || (!current.path && !current.modified && (current.pageCount || 0) === 0);
   }
 
+  async function readOpenTarget() {
+    try {
+      return Boolean((await api('pdf.openTargetGet')).openInNewWindow);
+    } catch {
+      return false;
+    }
+  }
+
   /**
-   * 파일 열기 라우팅 (원본 _open_paths 와 같은 순서)
-   * 1) 빈 문서 상태 -> 이 창에서 바로 연다.
-   * 2) 문서가 열려 있고 설정이 '새 창' -> 새 창으로 연다.
-   * 3) 그 밖 -> 이 창에서 연다 (현재 문서를 교체하므로 수정 확인을 먼저 받는다).
-   */
-  /**
+   * 빈 탭을 먼저 재사용하고, 아니면 설정에 따라 새 창이나 새 탭에 연다.
    * @param {string} filePath
+   * @param {{ separate?: boolean, openInNewWindow?: boolean, waitForRender?: boolean }} [options]
    * @returns {Promise<true | false | 'cancelled'>} 성공 true, 실패 false, 저장 확인 취소 'cancelled'
    */
-  async function openFileTarget(filePath) {
+  async function openFileTarget(filePath, { separate = false, openInNewWindow, waitForRender = true } = {}) {
     const native = window.frame;
-    if (!isEffectivelyEmpty(docRef.current)) {
-      let openInNewWindow = false;
-      try {
-        ({ openInNewWindow } = await api('pdf.openTargetGet'));
-      } catch {
-        // 설정을 읽지 못하면 이 창에서 연다.
-      }
-      if (openInNewWindow && native?.openDocumentWindow) {
+    if (separate || !isEffectivelyEmpty(docRef.current)) {
+      if ((openInNewWindow ?? (await readOpenTarget())) && native?.openDocumentWindow) {
         // 새 창이 ready 때 스스로 포커스한다 (메인에 남은 이전 문서가 앞에 남지 않게).
-        await native.openDocumentWindow(filePath);
+        if ((await native.openDocumentWindow(filePath)) === false) return false;
         return true;
       }
       // 새 탭: 현재 탭은 그대로 두고 이 창에 탭을 하나 더 만든다. 수정 확인은 필요 없다.
@@ -1187,6 +1224,7 @@ export default function EditorPage({
         void native?.focusWindow?.();
         return true;
       }
+      if (separate) return false;
       const proceed = await confirmUnsavedChanges({
         title: '저장 여부',
         body: '현재 문서가 수정되었습니다.\n저장하시겠습니까?',
@@ -1194,13 +1232,13 @@ export default function EditorPage({
       });
       if (!proceed) return 'cancelled';
     }
-    const ok = await openRecent(filePath);
+    const ok = await openRecent(filePath, waitForRender);
     if (ok) void native?.focusWindow?.();
     return ok;
   }
 
   /** @returns {Promise<boolean>} */
-  async function openRecent(filePath) {
+  async function openRecent(filePath, waitForRender = true) {
     setError('');
     try {
       const opened = await api('pdf.open', { path: filePath });
@@ -1210,7 +1248,9 @@ export default function EditorPage({
         void window.frame?.focusWindow?.();
         return true;
       }
-      await showDocument(opened.doc, 0, { fitWidth: true });
+      const render = showDocument(opened.doc, 0, { fitWidth: true });
+      if (waitForRender) await render;
+      else void render.catch((err) => setError(err instanceof Error ? err.message : '페이지를 그리지 못했습니다.'));
       return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : '최근 파일을 열지 못했습니다.');
@@ -2231,11 +2271,11 @@ export default function EditorPage({
   // 탭 묶음(DocumentTabs)에 이 탭의 문서 상태를 알린다. 탭 바와 종료 확인에 쓴다.
   useEffect(() => {
     onDocChange?.(tabKey, {
-      name: doc.path ? doc.name : '빈 문서(noname)',
+      name: doc.path ? doc.name : passwordPath?.split(/[\\/]/).pop() || '빈 문서(noname)',
       open: Boolean(doc.open),
       modified: Boolean(doc.modified),
     });
-  }, [onDocChange, tabKey, doc.open, doc.name, doc.path, doc.modified]);
+  }, [onDocChange, tabKey, doc.open, doc.name, doc.path, doc.modified, passwordPath]);
 
   // 하단 단추가 접히기 직전에서 창 줄이기가 멈추도록 창 최소 너비를 알린다. 값은 항상 같다(왼쪽 칸 고정 + 단추 줄).
   useEffect(() => {
@@ -2784,7 +2824,7 @@ export default function EditorPage({
         onApply={(payload) => void handleOcrApply(payload, ocrScope)}
       />
       <PasswordOpenDialog
-        open={Boolean(passwordPath)}
+        open={active && Boolean(passwordPath)}
         rejected={passwordRejected}
         fileName={passwordPath ? passwordPath.split(/[\\/]/).pop() : ''}
         onSubmit={(nextPassword) => void submitPassword(nextPassword)}
@@ -2803,7 +2843,7 @@ export default function EditorPage({
         onApply={(hits, style) => void applyPiiRedact(hits, style)}
       />
 
-      {toast && (
+      {active && toast && (
         <Toast
           message={toast.message}
           type={toast.type}
