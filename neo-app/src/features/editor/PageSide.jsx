@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useDialog } from '../../context/DialogContext.jsx';
 import { api } from '../../lib/apiClient.js';
+import { useMenuPlacement } from '../../lib/menuPlacement.js';
 import ThumbnailPanel from './ThumbnailPanel.jsx';
 
 /** Matches pdf_editor/left_side_nav.py LEFT_SIDE_NAV_WIDTH. */
@@ -84,11 +85,13 @@ export default function PageSide({
   pageClipImageFp = null,
   pageStep = 1,
   onSelectPage,
+  onSelectMarkup = null,
   onThumbAction,
   collapsed,
   onCollapsedChange,
   markupTabRequest = 0,
   pendingInsert = null,
+  onMarkupChanged = null,
 }) {
   const dialog = useDialog();
   const [tab, setTab] = useState('thumbs');
@@ -99,6 +102,26 @@ export default function PageSide({
   const [expanded, setExpanded] = useState(/** @type {Record<number, boolean>} */ ({}));
   const [selectedKey, setSelectedKey] = useState('');
   const [exporting, setExporting] = useState(false);
+  const [busy, setBusy] = useState(false);
+  /** @type {null | { x: number, y: number, key: string, entry: any }} */
+  const [menu, setMenu] = useState(null);
+  const menuRef = useMenuPlacement(Boolean(menu), menu?.x ?? 0, menu?.y ?? 0);
+
+  useEffect(() => {
+    if (!menu) return undefined;
+    function close() {
+      setMenu(null);
+    }
+    function onKey(event) {
+      if (event.key === 'Escape') close();
+    }
+    window.addEventListener('pointerdown', close);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('pointerdown', close);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [menu]);
 
   const groups = useMemo(() => {
     /** @type {{ pageIndex: number, entries: any[] }[]} */
@@ -147,6 +170,45 @@ export default function PageSide({
       setExporting(false);
     }
   };
+
+  async function copyMarkupText(entry) {
+    const text = String(entry?.text || '').trim();
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      void dialog.alert({ title: '텍스트 복사', body: '클립보드에 복사하지 못했습니다.' });
+    }
+  }
+
+  async function removeMarkupEntry(entry) {
+    if (!entry || busy) return;
+    setBusy(true);
+    try {
+      const result = await api('pdf.markupRemoveEntry', {
+        pageIndex: entry.pageIndex,
+        kind: entry.kind,
+        text: entry.text,
+        groupId: entry.groupId || '',
+        pageRect: entry.pageRect || null,
+      });
+      if (result.removed) {
+        onMarkupChanged?.(result.doc);
+      } else {
+        void dialog.alert({
+          title: entry.kind === 'underline' ? '밑줄 지우기' : '형광펜 지우기',
+          body: '해당 표시를 찾지 못했습니다. 목록을 새로고침한 뒤 다시 시도해 주세요.',
+        });
+      }
+    } catch (err) {
+      void dialog.alert({
+        title: entry.kind === 'underline' ? '밑줄 지우기' : '형광펜 지우기',
+        body: err instanceof Error ? err.message : '지우지 못했습니다.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
 
   const tabs = [
     { id: 'thumbs', label: '썸네일', hint: '두번 클릭하면 메뉴가 사라집니다.', icon: <ThumbnailIcon /> },
@@ -258,7 +320,14 @@ export default function PageSide({
                               type="button"
                               onClick={() => {
                                 setSelectedKey(key);
-                                onSelectPage(entry.pageIndex);
+                                if (onSelectMarkup) void onSelectMarkup(entry);
+                                else onSelectPage(entry.pageIndex);
+                              }}
+                              onContextMenu={(event) => {
+                                event.preventDefault();
+                                event.stopPropagation();
+                                setSelectedKey(key);
+                                setMenu({ x: event.clientX, y: event.clientY, key, entry });
                               }}
                               className={`flex w-full gap-2 px-2 py-2 text-left hover:bg-[#f7f7f7] ${selected ? 'ring-1 ring-inset ring-[#666]' : ''}`}
                             >
@@ -278,6 +347,41 @@ export default function PageSide({
               })
             )}
           </div>
+          {menu ? (
+            <div
+              ref={menuRef}
+              className="fixed z-[3000] min-w-[180px] rounded-md border border-[#cccccc] bg-white py-1 text-[12px] text-[#222] shadow-lg"
+              style={{ left: menu.x, top: menu.y }}
+              onClick={(event) => event.stopPropagation()}
+              onPointerDown={(event) => event.stopPropagation()}
+              onContextMenu={(event) => event.preventDefault()}
+            >
+              <button
+                type="button"
+                className="flex w-full px-3 py-1.5 text-left hover:bg-[#f0f0f0] disabled:opacity-40"
+                disabled={!String(menu.entry?.text || '').trim()}
+                onClick={() => {
+                  const entry = menu.entry;
+                  setMenu(null);
+                  void copyMarkupText(entry);
+                }}
+              >
+                텍스트 복사
+              </button>
+              <button
+                type="button"
+                className="flex w-full px-3 py-1.5 text-left hover:bg-[#f0f0f0] disabled:opacity-40"
+                disabled={busy}
+                onClick={() => {
+                  const entry = menu.entry;
+                  setMenu(null);
+                  void removeMarkupEntry(entry);
+                }}
+              >
+                {menu.entry?.kind === 'underline' ? '밑줄 지우기' : '형광펜 지우기'}
+              </button>
+            </div>
+          ) : null}
         </aside>
       )}
     </div>

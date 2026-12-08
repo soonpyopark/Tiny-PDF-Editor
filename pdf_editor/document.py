@@ -2222,6 +2222,51 @@ class PdfDocument:
     def _page_body_right(page) -> float | None:
         return PdfDocument._body_column_right(PdfDocument._drop_detached_words(page.get_text("words")))
 
+    # Keep in sync with pdf_editor.ocr.OCR_ANNOT_TITLE (avoid import cycle).
+    _OCR_ANNOT_TITLE = "tpe:ocr"
+
+    @staticmethod
+    def _ocr_annot_rects(page) -> list[fitz.Rect]:
+        """Invisible OCR detection boxes — they track visible glyphs better than font metrics."""
+        rects: list[fitz.Rect] = []
+        for annot in PdfDocument._iter_page_annots(page):
+            try:
+                if (annot.info.get("title") or "") != PdfDocument._OCR_ANNOT_TITLE:
+                    continue
+            except Exception:
+                continue
+            rect = fitz.Rect(annot.rect)
+            if rect.is_empty or rect.is_infinite:
+                continue
+            rects.append(rect)
+        return rects
+
+    @staticmethod
+    def _ocr_clip_right_for_words(
+        ocr_rects: list[fitz.Rect], words: list
+    ) -> float | None:
+        """Right edge of the OCR box covering this line's words.
+
+        Invisible OCR text often uses a substitute font whose advance is wider
+        than the scan glyphs. The tpe:ocr annot still marks the detector box, so
+        highlight bands should stop there instead of following font metrics.
+        """
+        if not ocr_rects or not words:
+            return None
+        y0 = min(float(word[1]) for word in words)
+        y1 = max(float(word[3]) for word in words)
+        x0 = min(float(word[0]) for word in words)
+        x1 = max(float(word[2]) for word in words)
+        hits: list[float] = []
+        for rect in ocr_rects:
+            if rect.y1 < y0 or rect.y0 > y1:
+                continue
+            # Word metrics may already spill past the detector box on the right.
+            if rect.x1 < x0 or rect.x0 > x1:
+                continue
+            hits.append(float(rect.x1))
+        return min(hits) if hits else None
+
     @staticmethod
     def _clip_quad_right(x0: float, x1: float, clip_right: float | None) -> float:
         """Trim a highlight band's right edge to the body/cluster bound.
@@ -2234,7 +2279,11 @@ class PdfDocument:
         return max(x0, clip_right)
 
     @staticmethod
-    def _markup_quads_from_words(words: list, clip_right: float | None = None) -> list[fitz.Quad]:
+    def _markup_quads_from_words(
+        words: list,
+        clip_right: float | None = None,
+        ocr_rects: list[fitz.Rect] | None = None,
+    ) -> list[fitz.Quad]:
         """Build highlight quads as one continuous band per text line.
 
         Per-word boxes leave vertical gaps and jagged top/bottom edges; merging
@@ -2252,8 +2301,13 @@ class PdfDocument:
                 return
             x0 = min(word[0] for word in words_on_line)
             y0 = min(word[1] for word in words_on_line)
+            bound = clip_right
+            if ocr_rects:
+                ocr_bound = PdfDocument._ocr_clip_right_for_words(ocr_rects, words_on_line)
+                if ocr_bound is not None:
+                    bound = ocr_bound if bound is None else min(bound, ocr_bound)
             x1 = PdfDocument._clip_quad_right(
-                x0, max(word[2] for word in words_on_line), clip_right
+                x0, max(word[2] for word in words_on_line), bound
             )
             y1 = max(word[3] for word in words_on_line)
             quads.append(PdfDocument._quad_from_rect(fitz.Rect(x0, y0, x1, y1)))
@@ -2273,9 +2327,10 @@ class PdfDocument:
         words: list,
         zoom: float,
         clip_right: float | None = None,
+        ocr_rects: list[fitz.Rect] | None = None,
     ) -> list[tuple[float, float, float, float]]:
         rects: list[tuple[float, float, float, float]] = []
-        for quad in PdfDocument._markup_quads_from_words(words, clip_right):
+        for quad in PdfDocument._markup_quads_from_words(words, clip_right, ocr_rects):
             rect = quad.rect
             rects.append(
                 (
@@ -2288,8 +2343,12 @@ class PdfDocument:
         return rects
 
     @staticmethod
-    def _word_quads_from_words(words: list, clip_right: float | None = None) -> list[fitz.Quad]:
-        return PdfDocument._markup_quads_from_words(words, clip_right)
+    def _word_quads_from_words(
+        words: list,
+        clip_right: float | None = None,
+        ocr_rects: list[fitz.Rect] | None = None,
+    ) -> list[fitz.Quad]:
+        return PdfDocument._markup_quads_from_words(words, clip_right, ocr_rects)
 
     def get_text_block_selection(
         self,
@@ -2419,6 +2478,7 @@ class PdfDocument:
         page_rect = fitz.Rect(selected[0][:4])
         # Extra safety: page body column right from non-detached words.
         clip_right = self._body_column_right(self._drop_detached_words(words))
+        ocr_rects = self._ocr_annot_rects(page)
         # Per-line cluster right edges keep OCR glyph boxes from spilling out.
         line_clip: dict[tuple[int, int], float] = {}
         for line, clusters in row_clusters.items():
@@ -2432,7 +2492,9 @@ class PdfDocument:
             if clip_right is not None:
                 bound = clip_right if bound is None else min(bound, clip_right)
             highlight_rects.extend(
-                self._markup_highlight_rects_from_words(group, zoom, bound)
+                self._markup_highlight_rects_from_words(
+                    group, zoom, bound, ocr_rects
+                )
             )
         for x, y, w, h in highlight_rects:
             page_rect |= fitz.Rect(x / zoom, y / zoom, (x + w) / zoom, (y + h) / zoom)
@@ -2479,7 +2541,11 @@ class PdfDocument:
         if not words:
             return False
 
-        quads = self._word_quads_from_words(words, self._page_body_right(page))
+        quads = self._word_quads_from_words(
+            words,
+            self._page_body_right(page),
+            self._ocr_annot_rects(page),
+        )
 
         if record_undo:
             self._record_undo_checkpoint()
@@ -2758,7 +2824,10 @@ class PdfDocument:
 
     def get_text_markup_entries(self) -> list[TextMarkupEntry]:
         """Return highlight/underline annotations sorted by page and position."""
-        grouped: dict[tuple[str, str], list[tuple[int, int, str, tuple[float, float, float], float, float]]] = {}
+        grouped: dict[
+            tuple[str, str],
+            list[tuple[int, int, str, tuple[float, float, float], float, float, fitz.Rect]],
+        ] = {}
         singles: list[TextMarkupEntry] = []
 
         for page_index in range(len(self._doc)):
@@ -2782,7 +2851,15 @@ class PdfDocument:
                 group_id, origin_page = self._parse_markup_group_title(title)
                 if group_id is not None and origin_page is not None:
                     grouped.setdefault((group_id, kind), []).append(
-                        (origin_page, page_index, text, rgb, page_rect.y0, page_rect.x0)
+                        (
+                            origin_page,
+                            page_index,
+                            text,
+                            rgb,
+                            page_rect.y0,
+                            page_rect.x0,
+                            page_rect,
+                        )
                     )
                 else:
                     singles.append(
@@ -2801,18 +2878,23 @@ class PdfDocument:
         for (_group_id, kind), items in grouped.items():
             items.sort(key=lambda item: (item[1], item[4], item[5]))
             origin_page = items[0][0]
+            first_page = items[0][1]
             merged_text = PdfDocument._join_continued_text_parts(
                 [item[2] for item in items]
             )
             rgb = items[0][3]
+            # Keep the first segment rect so the sidebar can scroll the body to it.
+            first_rect = items[0][6]
             entries.append(
                 TextMarkupEntry(
-                    page_index=origin_page,
+                    # List + scroll target: first visible segment (not only origin metadata).
+                    page_index=first_page if first_page >= 0 else origin_page,
                     text=merged_text,
                     kind=kind,
                     rgb=rgb,
                     sort_y=items[0][4],
                     sort_x=items[0][5],
+                    page_rect=first_rect,
                     group_id=_group_id,
                 )
             )
@@ -3106,7 +3188,11 @@ class PdfDocument:
         selected_words: list | tuple | None = None,
     ) -> list[fitz.Quad]:
         words = self._words_for_markup_in_rect(page, page_rect, selected_words)
-        return self._word_quads_from_words(words, self._page_body_right(page))
+        return self._word_quads_from_words(
+            words,
+            self._page_body_right(page),
+            self._ocr_annot_rects(page),
+        )
 
     def add_text_underline(
         self,

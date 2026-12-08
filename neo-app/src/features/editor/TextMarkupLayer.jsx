@@ -85,46 +85,41 @@ function ColorGroup({ label, kind, disabled, onPick }) {
 const pageActionBtnClass =
   'h-6 whitespace-nowrap rounded px-2 text-left hover:bg-app-accentSoft disabled:text-slate-400 disabled:hover:bg-transparent';
 
+const SELECTION_MENU_TITLE = '본문 도구';
+
 /**
  * 드래그 선택 뒤 도구 모음과 우클릭 메뉴가 함께 쓰는 본문. 두 곳이 항상 같은 구성이 되도록 한 군데에서 만든다.
- * 형광펜·밑줄·복사 뒤에, 이 페이지 OCR·클립보드·이미지·새 파일·인쇄를 둔다.
+ * 텍스트 복사 바로 아래에 페이지 OCR을 둔다.
  */
 function SelectionMenuBody({ hasSelection, busy, onPick, onCopy, onClear, onRemove, onPageAction }) {
   return (
     <>
+      <div className="flex items-center justify-between gap-2 border-b border-slate-200 pl-2">
+        <span className="font-semibold">{SELECTION_MENU_TITLE}</span>
+        <button
+          type="button"
+          onClick={onClear}
+          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-slate-500 hover:bg-slate-100 hover:text-slate-700"
+          aria-label="메뉴 닫기"
+          title="메뉴 닫기 (Esc)"
+        >
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+            <path d="M3 3l6 6M9 3 3 9" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+          </svg>
+        </button>
+      </div>
       <ColorGroup label="형광펜" kind="highlight" disabled={busy || !hasSelection} onPick={onPick} />
       <span className="h-px w-full bg-slate-200" />
       <ColorGroup label="밑줄" kind="underline" disabled={busy || !hasSelection} onPick={onPick} />
       <span className="h-px w-full bg-slate-200" />
-      <div className="flex items-center gap-1">
-        <button
-          type="button"
-          disabled={!hasSelection}
-          onClick={onCopy}
-          className="h-6 shrink-0 whitespace-nowrap rounded px-2 hover:bg-app-accentSoft disabled:text-slate-400 disabled:hover:bg-transparent"
-          title="선택한 텍스트 복사 (Ctrl+C)"
-        >
-          선택한 텍스트 복사
-        </button>
-        <button
-          type="button"
-          onClick={onClear}
-          className="ml-auto h-6 w-6 rounded text-slate-500 hover:bg-slate-100"
-          aria-label="선택 해제"
-          title="선택 해제 (Esc)"
-        >
-          ×
-        </button>
-      </div>
-      <span className="h-px w-full bg-slate-200" />
       <button
         type="button"
-        role="menuitem"
-        disabled={busy}
-        onClick={onRemove}
+        disabled={!hasSelection}
+        onClick={onCopy}
         className={pageActionBtnClass}
+        title="선택한 텍스트 복사 (Ctrl+C)"
       >
-        이 위치의 형광펜·밑줄 지우기
+        선택한 텍스트 복사
       </button>
       <button
         type="button"
@@ -134,6 +129,16 @@ function SelectionMenuBody({ hasSelection, busy, onPick, onCopy, onClear, onRemo
         className={pageActionBtnClass}
       >
         이 페이지 OCR 실행
+      </button>
+      <span className="h-px w-full bg-slate-200" />
+      <button
+        type="button"
+        role="menuitem"
+        disabled={busy}
+        onClick={onRemove}
+        className={pageActionBtnClass}
+      >
+        이 위치의 형광펜·밑줄 지우기
       </button>
       <span className="h-px w-full bg-slate-200" />
       <button
@@ -433,7 +438,7 @@ export default function TextMarkupLayer({ pageIndex, enabled, onMarkupChanged, o
         <div
           ref={toolbarRef}
           role="toolbar"
-          aria-label="선택 영역 도구"
+          aria-label={SELECTION_MENU_TITLE}
           className={`absolute z-20 max-w-none ${MENU_BOX_CLASS}`}
           style={{
             left: toolbarPos?.left ?? 0,
@@ -457,6 +462,7 @@ export default function TextMarkupLayer({ pageIndex, enabled, onMarkupChanged, o
         <div
           ref={menuRef}
           role="menu"
+          aria-label={SELECTION_MENU_TITLE}
           className={`fixed z-[3000] ${MENU_BOX_CLASS}`}
           onContextMenu={(event) => event.preventDefault()}
         >

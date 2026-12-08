@@ -214,9 +214,11 @@ def _write_ocr_line(page, line: OcrLine, zoom: float) -> bool:
     size = max(4.0, min(72.0, float(box.height) * 0.82))
     try:
         measure = fitz.Font(fontname)
-        width = float(measure.text_length(text, fontsize=size))
-        if width > box.width > 1:
-            size = max(4.0, size * (box.width / width))
+        for _ in range(4):
+            width = float(measure.text_length(text, fontsize=size))
+            if width <= box.width or box.width <= 1:
+                break
+            size = max(4.0, size * (box.width / max(width, 1.0)))
     except Exception:
         pass
     kwargs: dict[str, object] = {
@@ -225,12 +227,17 @@ def _write_ocr_line(page, line: OcrLine, zoom: float) -> bool:
         "render_mode": 3,
         "overlay": True,
     }
-    origin = fitz.Point(box.x0, min(box.y1 - 0.8, box.y0 + size))
+    # Prefer textbox so substitute-font advances stay inside the detector box.
+    # insert_text often spills past scanned glyphs and makes selection bands wide.
     try:
-        page.insert_text(origin, text, **kwargs)
+        rc = page.insert_textbox(box, text, **kwargs)
+        if rc < 0:
+            origin = fitz.Point(box.x0, min(box.y1 - 0.8, box.y0 + size))
+            page.insert_text(origin, text, **kwargs)
     except Exception:
         try:
-            page.insert_textbox(box, text, **kwargs)
+            origin = fitz.Point(box.x0, min(box.y1 - 0.8, box.y0 + size))
+            page.insert_text(origin, text, **kwargs)
         except Exception:
             return False
     _mark_ocr_box(page, box)

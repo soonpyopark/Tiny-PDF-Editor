@@ -151,6 +151,39 @@ class TextSelectionTests(unittest.TestCase):
             self.assertLess(right, 400)
             doc.close()
 
+    def test_ocr_highlight_clips_to_detector_box(self):
+        """Font-metric word boxes may spill past the OCR detector; highlights must not."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _blank_pdf(tmp)
+            doc = _open(path)
+            zoom = 180 / 72
+            box_w = 300.0
+            lines = [
+                OcrLine(
+                    text="이 책을 준비하며 하나의 질문이 끈질기게 머릿속을 맴돌았다.",
+                    x=72 * zoom,
+                    y=200 * zoom,
+                    w=box_w * zoom,
+                    h=18 * zoom,
+                    conf=0.9,
+                ),
+            ]
+            self.assertEqual(apply_ocr_lines(doc, 0, lines, zoom), 1)
+            page = doc._doc[0]
+            words = list(page.get_text("words") or [])
+            self.assertTrue(words)
+            # Even if extracted words overrun the detector, the band must stop at it.
+            ocr_right = 72.0 + box_w
+            _pr, rects, text, selected = doc.get_text_block_selection(
+                0, fitz.Point(80, 210), fitz.Point(ocr_right - 5, 210), 1.0
+            )
+            self.assertIsNotNone(_pr)
+            self.assertTrue(selected)
+            self.assertTrue(text.strip())
+            right = max(x + w for x, _y, w, _h in rects)
+            self.assertLessEqual(right, ocr_right + 1.0)
+            doc.close()
+
 
 if __name__ == "__main__":
     unittest.main()

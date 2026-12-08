@@ -280,6 +280,7 @@ export default function EditorPage({
   // 썸네일·메뉴로 파일 추가할 때 비밀번호를 기다리게 한다. resolve(password | null).
   const passwordWaiterRef = useRef(/** @type {null | ((value: string | null) => void)} */ (null));
   const [facing, setFacing] = useState(false);
+  const facingRef = useRef(false);
   facingRef.current = facing;
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -364,11 +365,12 @@ export default function EditorPage({
   const navLockRef = useRef(/** @type {null | { index: number, until: number }} */ (null));
   const pageIndexRef = useRef(0);
   pageIndexRef.current = pageIndex;
+  const pageSizesRef = useRef(pageSizes);
+  pageSizesRef.current = pageSizes;
   const docRef = useRef(doc);
   docRef.current = doc;
   /** 키보드 쪽 이동(goTo) — keydown 리스너가 최신 함수를 쓰도록 ref 로 둔다. */
   const goToRef = useRef(/** @type {(index: number) => void} */ (() => {}));
-  const facingRef = useRef(false);
   const scrollRafRef = useRef(0);
   // 배율 바꿀 때 화면 중심이 같은 문서 위치에 남도록 저장하는 비율.
   const zoomAnchorRef = useRef(/** @type {number | null} */ (null));
@@ -377,7 +379,7 @@ export default function EditorPage({
   const searchHitsRef = useRef(/** @type {any[]} */ ([]));
   const searchIndexRef = useRef(0);
   const searchRanQueryRef = useRef('');
-  // goToHit 직후 쪽 그림·크기가 아직 없으면, 준비되는 대로 한 번 더 맞춰 스크롤한다.
+  // goToHit / 형광펜 목록 이동 직후 쪽 그림·크기가 아직 없으면, 준비되는 대로 한 번 더 맞춰 스크롤한다.
   const pendingSearchNavRef = useRef(/** @type {null | { pageIndex: number, x0: number, y0: number, x1: number, y1: number }} */ (null));
   zoomRef.current = zoom;
   searchQueryRef.current = searchQuery;
@@ -790,7 +792,16 @@ export default function EditorPage({
     });
   }
 
+  /** pending 쪽 영역 스크롤이 이 착지 쪽을 가리키면 true (2쪽 보기면 짝 페이지 포함). */
+  function pendingCoversPage(target, pending) {
+    if (!pending) return false;
+    if (pending.pageIndex === target) return true;
+    if (!facing) return false;
+    return pending.pageIndex - (pending.pageIndex % 2) === target;
+  }
+
   // 쪽으로 이동: 쪽 그림을 바꾸는 대신 그 쪽의 자리로 스크롤한다. 근처 쪽 그리기는 effect 가 맡는다.
+  // 검색/형광펜 pending 이 있으면 쪽 맨 위가 아니라 그 영역으로 맞춘다 (맨 위 스크롤이 pending 을 덮지 않게).
   function goTo(index) {
     if (!doc.open || index < 0 || index >= doc.pageCount) return;
     const target = facing ? index - (index % 2) : index;
@@ -802,9 +813,20 @@ export default function EditorPage({
     pageIndexRef.current = target;
     // 레이아웃 반영 뒤에 맞추고, 한 프레임 더 기다려 큰 문서의 스크롤 높이 계산도 반영한다.
     requestAnimationFrame(() => {
-      scrollToPage(target);
+      const pending = pendingSearchNavRef.current;
+      if (pendingCoversPage(target, pending)) scrollSearchHitIntoView(pending);
+      else scrollToPage(target);
       requestAnimationFrame(() => {
-        scrollToPage(target);
+        const pendingAgain = pendingSearchNavRef.current;
+        if (pendingCoversPage(target, pendingAgain)) {
+          scrollSearchHitIntoView(pendingAgain);
+          // 쪽 크기까지 있으면 정착. 아직이면 effect 가 한 번 더 맞춘다.
+          if (pageSizesRef.current[pendingAgain.pageIndex]) {
+            pendingSearchNavRef.current = null;
+          }
+        } else {
+          scrollToPage(target);
+        }
       });
     });
   }
@@ -824,7 +846,8 @@ export default function EditorPage({
     const view = viewRef.current;
     const el = view?.querySelector(`[data-page="${hit.pageIndex}"]`);
     if (!view || !el) return false;
-    const [ptW, ptH] = pageSizes[hit.pageIndex] ?? FALLBACK_PAGE_PT;
+    const sizes = pageSizesRef.current;
+    const [ptW, ptH] = sizes[hit.pageIndex] ?? FALLBACK_PAGE_PT;
     const pageRect = el.getBoundingClientRect();
     const viewRect = view.getBoundingClientRect();
     // 쪽 CSS 크기는 ptW*zoom × ptH*zoom 이므로 가로·세로 스케일이 같아야 한다.
@@ -853,7 +876,7 @@ export default function EditorPage({
     return true;
   }
 
-  // 검색 결과로 이동: 쪽 자리로 스크롤한 뒤 hit 이 가운데 오도록 맞춘다.
+  // 검색 결과로 이동: pending 을 심고 goTo 가 쪽 맨 위 대신 영역으로 스크롤한다.
   function goToHit(hit) {
     if (!hit) return;
     pendingSearchNavRef.current = {
@@ -864,14 +887,49 @@ export default function EditorPage({
       y1: hit.y1,
     };
     goTo(hit.pageIndex);
-    // 쪽 전환·레이아웃 반영 뒤에 맞춘다 (한 프레임만으로는 자리 계산이 어긋날 수 있음).
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        const pending = pendingSearchNavRef.current;
-        if (!pending) return;
-        scrollSearchHitIntoView(pending);
-      });
-    });
+  }
+
+  function markupFocusRect(entry) {
+    const rect = Array.isArray(entry?.pageRect) ? entry.pageRect : null;
+    if (!rect || rect.length < 4) return null;
+    const [x0, y0, x1, y1] = rect.map((value) => Number(value));
+    if (![x0, y0, x1, y1].every(Number.isFinite)) return null;
+    return { x0, y0, x1, y1 };
+  }
+
+  function markupEntriesMatch(left, right) {
+    if (!left || !right) return false;
+    if (left.groupId || right.groupId) return Boolean(left.groupId) && left.groupId === right.groupId;
+    return (
+      left.pageIndex === right.pageIndex &&
+      left.kind === right.kind &&
+      String(left.text || '') === String(right.text || '')
+    );
+  }
+
+  // 형광펜·밑줄 목록: 해당 쪽만이 아니라 표시 영역이 화면에 오도록 스크롤한다.
+  async function goToMarkup(entry) {
+    if (!entry || !doc.open) return;
+    const pageIndex = Number(entry.pageIndex);
+    if (!Number.isFinite(pageIndex) || pageIndex < 0 || pageIndex >= doc.pageCount) return;
+    let focus = markupFocusRect(entry);
+    // 예전 목록에 pageRect 가 없으면 엔진에서 다시 받아 좌표를 채운다.
+    if (!focus) {
+      try {
+        const listed = await api('pdf.markups');
+        const entries = listed.entries ?? [];
+        setMarkups(entries);
+        const matched = entries.find((item) => markupEntriesMatch(item, entry));
+        focus = markupFocusRect(matched);
+      } catch {
+        focus = null;
+      }
+    }
+    if (!focus) {
+      goTo(pageIndex);
+      return;
+    }
+    goToHit({ pageIndex, ...focus });
   }
 
   // 배율만 바꾼다. 그림은 effect 가 새 배율로 다시 그리고, 화면 중심은 같은 문서 위치에 남긴다.
@@ -896,18 +954,22 @@ export default function EditorPage({
     view.scrollTop = anchor * view.scrollHeight - view.clientHeight / 2;
   }, [zoom]);
 
-  // 검색 이동 직후 쪽 크기가 늦게 오면(열자마자 검색 등) hit 스크롤을 한 번 더 맞춘다.
+  // 검색·형광펜 목록 이동 직후 쪽 크기가 늦게 오면 hit 스크롤을 한 번 더 맞춘다.
+  // pending 은 여기서 바로 지우지 않는다 — goTo 의 쪽 맨 위 스크롤보다 먼저 지워지면 다시 맨 위로 간다.
   useLayoutEffect(() => {
-    if (!searchOpen) {
-      pendingSearchNavRef.current = null;
-      return;
-    }
     const pending = pendingSearchNavRef.current;
     if (!pending) return;
     if (!pageSizes[pending.pageIndex]) return;
     scrollSearchHitIntoView(pending);
-    pendingSearchNavRef.current = null;
-  }, [searchOpen, pageSizes, pageSrcs, zoom]);
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        const still = pendingSearchNavRef.current;
+        if (!still || still !== pending) return;
+        scrollSearchHitIntoView(still);
+        pendingSearchNavRef.current = null;
+      });
+    });
+  }, [searchOpen, pageSizes, pageSrcs, zoom, pageIndex]);
 
   function commitPageInput(raw) {
     const value = Number.parseInt(String(raw).replace(/[^\d]/g, ''), 10);
@@ -2264,10 +2326,12 @@ export default function EditorPage({
           pageClipImageFp={pageClipImageFp}
           pageStep={pageStep}
           onSelectPage={(index) => void goTo(index)}
+          onSelectMarkup={(entry) => void goToMarkup(entry)}
           onThumbAction={(action) => void handleThumbAction(action)}
           pendingInsert={pendingInsert}
           collapsed={panelCollapsed}
           onCollapsedChange={setPanelCollapsed}
+          onMarkupChanged={(nextDoc) => void refreshAfterMarkup(nextDoc)}
         />
         }
 

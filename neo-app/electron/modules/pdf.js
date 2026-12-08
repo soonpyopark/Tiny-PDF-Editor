@@ -730,6 +730,19 @@ export function register() {
     return { doc: result.doc, removed: Boolean(result.removed) };
   });
 
+  /** 형광펜 & 밑줄 목록 항목 삭제 (groupId 또는 pageRect 로 식별). */
+  defineApi('pdf.markupRemoveEntry', 'user', async (body) => {
+    const result = await engineOp({
+      op: 'markupRemoveEntry',
+      pageIndex: Number(body?.pageIndex) || 0,
+      kind: body?.kind === 'underline' ? 'underline' : 'highlight',
+      text: String(body?.text || ''),
+      groupId: body?.groupId ? String(body.groupId) : '',
+      pageRect: Array.isArray(body?.pageRect) ? body.pageRect : null,
+    });
+    return { doc: result.doc, removed: Boolean(result.removed) };
+  });
+
   defineApi('pdf.exportMarkups', 'user', async () => {
     const listed = await engineOp({ op: 'markups' });
     const entries = listed.entries ?? [];

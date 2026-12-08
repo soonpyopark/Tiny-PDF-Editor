@@ -640,15 +640,24 @@ def _handle(doc: PdfDocument, opened: bool, req: dict) -> tuple[bool, dict]:
     if op == "markups":
         if not opened:
             return opened, {"entries": []}
-        entries = [
-            {
+        entries = []
+        for entry in doc.get_text_markup_entries():
+            item = {
                 "pageIndex": entry.page_index,
                 "text": entry.text,
                 "kind": entry.kind,
                 "rgb": [float(entry.rgb[0]), float(entry.rgb[1]), float(entry.rgb[2])],
             }
-            for entry in doc.get_text_markup_entries()
-        ]
+            if entry.group_id:
+                item["groupId"] = entry.group_id
+            if entry.page_rect is not None and not entry.page_rect.is_empty:
+                item["pageRect"] = [
+                    float(entry.page_rect.x0),
+                    float(entry.page_rect.y0),
+                    float(entry.page_rect.x1),
+                    float(entry.page_rect.y1),
+                ]
+            entries.append(item)
         return opened, {"entries": entries}
     if op == "exportMarkups":
         _require_open(opened)
@@ -845,6 +854,33 @@ def _handle(doc: PdfDocument, opened: bool, req: dict) -> tuple[bool, dict]:
             underline_sel = doc.get_text_underline_selection_at_point(index, point)
             if underline_sel is not None:
                 removed = doc.remove_text_underlines_in_rect(index, underline_sel[0])
+        return True, {"doc": _summary(doc, True), "removed": bool(removed)}
+    if op == "markupRemoveEntry":
+        # 형광펜 & 밑줄 목록에서 고른 항목 삭제 (원본 HighlightPanel.try_remove_selected).
+        from pdf_editor.document import TextMarkupEntry
+
+        _require_open(opened)
+        kind = "underline" if req.get("kind") == "underline" else "highlight"
+        group_id = str(req.get("groupId") or "").strip() or None
+        page_index = int(req.get("pageIndex") or 0)
+        page_rect = None
+        raw_rect = req.get("pageRect")
+        if isinstance(raw_rect, (list, tuple)) and len(raw_rect) >= 4:
+            page_rect = fitz.Rect(
+                float(raw_rect[0]),
+                float(raw_rect[1]),
+                float(raw_rect[2]),
+                float(raw_rect[3]),
+            )
+        entry = TextMarkupEntry(
+            page_index=page_index,
+            text=str(req.get("text") or ""),
+            kind=kind,
+            rgb=(1.0, 1.0, 0.0),
+            page_rect=page_rect,
+            group_id=group_id,
+        )
+        removed = doc.remove_text_markup_entry(entry)
         return True, {"doc": _summary(doc, True), "removed": bool(removed)}
     if op == "undo":
         _require_open(opened)
