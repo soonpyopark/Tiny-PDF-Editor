@@ -26,6 +26,7 @@ import {
   printerInstalled,
   printerSupported,
 } from '../printService.js';
+import { existingRecentFileKey, removeRecentFile, uniqueRecentFiles } from '../recentFiles.mjs';
 import {
   convertTextFileToPdf,
   isHtmlPath,
@@ -47,7 +48,6 @@ const OPEN_FILTERS = [
 /** 파일 열기: 전체(*.*)를 기본 필터로 두고 종류별 필터를 뒤에 붙인다. */
 const OPEN_FILTERS_WITH_ALL = [{ name: '전체', extensions: ['*'] }, ...OPEN_FILTERS];
 
-const RECENT_LIMIT = 12;
 const recentPath = path.join(os.homedir(), '.tiny-pdf-editor-neo', 'recent.json');
 
 /**
@@ -97,13 +97,12 @@ function readRecent() {
 
 function writeRecent(list) {
   fs.mkdirSync(path.dirname(recentPath), { recursive: true });
-  fs.writeFileSync(recentPath, JSON.stringify(list.slice(0, RECENT_LIMIT), null, 2), 'utf8');
+  fs.writeFileSync(recentPath, JSON.stringify(list, null, 2), 'utf8');
 }
 
 function rememberRecent(filePath) {
   if (!filePath) return;
-  const next = [filePath, ...readRecent().filter((item) => item !== filePath)];
-  writeRecent(next);
+  writeRecent(uniqueRecentFiles([filePath, ...readRecent()]));
 }
 
 /* ---- PDF 병합 (Tiny merge_pdf_dialog.py 와 같은 규칙) ---- */
@@ -556,21 +555,16 @@ export function register() {
   });
 
   defineApi('pdf.recent', 'user', async () => {
-    const items = readRecent().filter((filePath) => {
-      try {
-        return fs.existsSync(filePath);
-      } catch {
-        return false;
-      }
-    });
-    writeRecent(items);
+    const stored = readRecent();
+    const items = uniqueRecentFiles(stored, existingRecentFileKey);
+    if (items.length !== stored.length) writeRecent(items);
     return { items };
   });
 
   /** 원본 최근 파일 우클릭 > 목록에서 제거: 그 항목만 지우고 남은 목록을 돌려준다. */
   defineApi('pdf.recentRemove', 'user', async (body) => {
     const target = String(body?.path || '');
-    const items = readRecent().filter((filePath) => filePath !== target);
+    const items = removeRecentFile(readRecent(), target);
     writeRecent(items);
     return { items };
   });
