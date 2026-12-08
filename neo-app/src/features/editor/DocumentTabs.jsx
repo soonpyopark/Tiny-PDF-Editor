@@ -65,7 +65,7 @@ export default function DocumentTabs() {
   activeRef.current = activeKey;
   const statesRef = useRef(states);
   statesRef.current = states;
-  const controlsRef = useRef(/** @type {Map<string, { confirmClose: () => Promise<boolean>, closeDoc: () => void }>} */ (new Map()));
+  const controlsRef = useRef(/** @type {Map<string, { confirmClose: () => Promise<boolean>, closeDoc: () => void, openPaths: (paths: string[]) => Promise<void> }>} */ (new Map()));
 
   useEffect(() => {
     clearOpenParam();
@@ -135,27 +135,17 @@ export default function DocumentTabs() {
     });
   }, []);
 
-  // 앱 밖에서 넘어온 파일(인쇄 PDF, 연결 프로그램으로 연 파일): 활성 탭의 열기 라우팅에 맡긴다.
-  // 빈 문서면 그 자리에, 아니면 설정에 따라 새 창/새 탭으로 열린다. 여러 개면 차례로 연다.
+  // 인쇄, 탐색기, Finder가 파일을 여러 번 나눠 보내도 수신 순서대로 같은 열기 규칙을 적용한다.
   useEffect(() => {
     const frame = window.frame;
     if (!frame?.onOpenPaths) return undefined;
     let chain = Promise.resolve();
     return frame.onOpenPaths((paths) => {
-      chain = chain.then(async () => {
-        for (const filePath of paths) {
-          try {
-            await controlsRef.current.get(activeRef.current)?.openPath(filePath);
-          } catch (err) {
-            // 실패를 숨기면 이전 문서 창만 남아 "예전 파일이 열렸다"고 보인다.
-            void dialog.alert({
-              title: '파일 열기',
-              body: err instanceof Error ? err.message : '파일을 열지 못했습니다.',
-            });
-          }
-          // 새 탭이 활성 탭으로 바뀔 시간을 준 뒤 다음 파일로 간다.
-          await new Promise((resolve) => setTimeout(resolve, 80));
-        }
+      chain = chain.then(() => controlsRef.current.get(activeRef.current)?.openPaths(paths)).catch((err) => {
+        void dialog.alert({
+          title: '파일 열기',
+          body: err instanceof Error ? err.message : '파일을 열지 못했습니다.',
+        });
       });
     });
   }, [dialog]);

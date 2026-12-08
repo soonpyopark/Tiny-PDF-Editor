@@ -157,7 +157,7 @@ function windowIndices(center, facingMode, count) {
  *   initialPath?: string,
  *   onDocChange?: (tabKey: string, state: { name: string, open: boolean, modified: boolean, fullscreen: boolean }) => void,
  *   onOpenInNewTab?: (filePath: string) => void,
- *   onRegisterControls?: (tabKey: string, controls: { confirmClose: () => Promise<boolean>, closeDoc: () => void, openPath: (filePath: string) => Promise<void> } | null) => void,
+ *   onRegisterControls?: (tabKey: string, controls: { confirmClose: () => Promise<boolean>, closeDoc: () => void, openPaths: (paths: string[]) => Promise<void> } | null) => void,
  * }} props
  */
 export default function EditorPage({
@@ -270,12 +270,18 @@ export default function EditorPage({
   }
 
   // 넘어온 파일(?open= 또는 새 탭으로 연 파일)을 이 탭의 엔진으로 연다.
+  const openInPlacePendingRef = useRef(Boolean(initialPath));
   useEffect(() => {
     if (!initialPath) return;
     void openRecent(initialPath);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const [passwordPath, setPasswordPath] = useState('');
+  const passwordPathRef = useRef('');
+  const [passwordPath, updatePasswordPath] = useState('');
+  function setPasswordPath(path) {
+    passwordPathRef.current = path;
+    updatePasswordPath(path);
+  }
   const [passwordRejected, setPasswordRejected] = useState(false);
   // 썸네일·메뉴로 파일 추가할 때 비밀번호를 기다리게 한다. resolve(password | null).
   const passwordWaiterRef = useRef(/** @type {null | ((value: string | null) => void)} */ (null));
@@ -436,7 +442,8 @@ export default function EditorPage({
         setStatus(data);
         // 원본 Tiny 처럼 실행하면 빈 문서 탭을 연다. 이미 열린 문서가 있거나 열 파일(?open=)이 있는 창은 건너뛴다.
         // initialPath 가 있으면 넘어온 파일을 연다. 그 탭에는 빈 문서를 만들지 않는다.
-        if (data.ready && !data.doc?.open && !initialPath) {
+        const openingFile = initialPath || openInPlacePendingRef.current || passwordPathRef.current;
+        if (data.ready && !data.doc?.open && !docRef.current.open && !openingFile) {
           void newDoc();
         }
       })
@@ -675,28 +682,31 @@ export default function EditorPage({
       const paths = picked.paths ?? (picked.path ? [picked.path] : []);
       if (paths.length === 1) {
         await openFileTarget(paths[0]);
-      } else if (paths.length > 1) {
-        const openInNewWindow = await readOpenTarget();
-        const errors = [];
-        for (const [index, path] of paths.entries()) {
-          try {
-            // 첫 파일만 이 탭을 재사용한다. 실패하거나 비밀번호를 기다려도 다음 파일은 별도로 연다.
-            const result = await openFileTarget(path, { separate: index > 0, openInNewWindow, waitForRender: false });
-            if (result === 'cancelled') break;
-            if (result === false) errors.push(path);
-          } catch (err) {
-            errors.push(`${path}\n${err instanceof Error ? err.message : '파일을 열지 못했습니다.'}`);
-          }
-        }
-        if (errors.length) {
-          void dialog.alert({ title: '열지 못한 파일', body: errors.join('\n\n') });
-        }
+      } else {
+        await openFileBatch(paths);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : '파일을 열지 못했습니다.');
     } finally {
       openingPickedRef.current = false;
     }
+  }
+
+  /** 선택창과 OS가 넘긴 파일을 같은 기준으로 열고, 한 파일이 실패해도 다음 파일을 처리한다. */
+  async function openFileBatch(paths) {
+    const openInNewWindow = paths.length > 1 ? await readOpenTarget() : undefined;
+    const errors = [];
+    for (const [index, path] of paths.entries()) {
+      try {
+        // 첫 파일만 이 탭을 재사용한다. 실패하거나 비밀번호를 기다려도 다음 파일은 별도로 연다.
+        const result = await openFileTarget(path, { separate: index > 0, openInNewWindow, waitForRender: false });
+        if (result === 'cancelled') break;
+        if (result === false) errors.push(path);
+      } catch (err) {
+        errors.push(`${path}\n${err instanceof Error ? err.message : '파일을 열지 못했습니다.'}`);
+      }
+    }
+    if (errors.length) void dialog.alert({ title: '열지 못한 파일', body: errors.join('\n\n') });
   }
 
   /** 비밀번호 창을 띄우고, 확인되면 암호 문자열을, 취소면 null 을 돌려준다. */
@@ -1212,7 +1222,8 @@ export default function EditorPage({
    */
   async function openFileTarget(filePath, { separate = false, openInNewWindow, waitForRender = true } = {}) {
     const native = window.frame;
-    if (separate || !isEffectivelyEmpty(docRef.current)) {
+    // 새 탭/창에 들어간 파일과 비밀번호 대기 중인 파일도 이미 이 탭을 사용 중이다.
+    if (separate || openInPlacePendingRef.current || passwordPathRef.current || !isEffectivelyEmpty(docRef.current)) {
       if ((openInNewWindow ?? (await readOpenTarget())) && native?.openDocumentWindow) {
         // 새 창이 ready 때 스스로 포커스한다 (메인에 남은 이전 문서가 앞에 남지 않게).
         if ((await native.openDocumentWindow(filePath)) === false) return false;
@@ -1239,6 +1250,7 @@ export default function EditorPage({
 
   /** @returns {Promise<boolean>} */
   async function openRecent(filePath, waitForRender = true) {
+    openInPlacePendingRef.current = true;
     setError('');
     try {
       const opened = await api('pdf.open', { path: filePath });
@@ -1255,6 +1267,8 @@ export default function EditorPage({
     } catch (err) {
       setError(err instanceof Error ? err.message : '최근 파일을 열지 못했습니다.');
       return false;
+    } finally {
+      openInPlacePendingRef.current = false;
     }
   }
 
@@ -2178,19 +2192,14 @@ export default function EditorPage({
   const closeDocRef = useRef(null);
   closeDocRef.current = closeDoc;
   // 앱 밖에서 넘어온 파일도 메뉴의 '열기'와 같은 라우팅(빈 문서면 여기, 아니면 새 창/새 탭)을 탄다.
-  const openFileTargetRef = useRef(null);
-  openFileTargetRef.current = openFileTarget;
-  useEffect(() => {
+  const openFileBatchRef = useRef(openFileBatch);
+  openFileBatchRef.current = openFileBatch;
+  useLayoutEffect(() => {
     if (!onRegisterControls) return undefined;
     onRegisterControls(tabKey, {
       confirmClose: () => confirmCloseRef.current(),
       closeDoc: () => closeDocRef.current?.(),
-      openPath: async (filePath) => {
-        const result = await openFileTargetRef.current?.(filePath);
-        if (result === false) {
-          throw new Error(`파일을 열지 못했습니다.\n${filePath || ''}`);
-        }
-      },
+      openPaths: (paths) => openFileBatchRef.current(paths),
     });
     return () => onRegisterControls(tabKey, null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
