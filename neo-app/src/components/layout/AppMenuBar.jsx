@@ -194,14 +194,15 @@ export default function AppMenuBar() {
     item('undo', '되돌리기', { shortcut: 'Ctrl+Z', disabled: needsDoc, run: () => go('undo') }),
     item('redo', '재실행', { shortcut: 'Ctrl+Y', disabled: needsDoc, run: () => go('redo') }),
     sep('edit-1'),
-    item('copy', '복사', { shortcut: 'Ctrl+C', disabled: needsDoc, run: () => go('copy') }),
-    item('cut', '잘라내기', { shortcut: 'Ctrl+X', disabled: needsDoc, run: () => go('cut') }),
-    item('paste', '붙여넣기', { shortcut: 'Ctrl+V', disabled: needsDoc, run: () => go('paste') }),
-    sep('edit-2'),
-    item('find', '텍스트 검색', { shortcut: 'Ctrl+F', disabled: needsDoc, run: () => go('find') }),
+    item('copy', '선택 페이지 복사', { shortcut: 'Ctrl+C', disabled: needsDoc, run: () => go('copy') }),
+    item('cut', '선택 페이지 잘라내기', { shortcut: 'Ctrl+X', disabled: needsDoc, run: () => go('cut') }),
+    item('paste', '선택 페이지 붙여넣기', { shortcut: 'Ctrl+V', disabled: needsDoc, run: () => go('paste') }),
     item('delete', '선택 페이지 삭제', { shortcut: 'Delete', disabled: needsDoc, run: () => go('delete') }),
+    sep('edit-2'),
     item('rotateCw', '모두 시계방향 회전', { disabled: needsDoc, run: () => go('rotateCw') }),
     item('rotateCcw', '모두 반시계방향 회전', { disabled: needsDoc, run: () => go('rotateCcw') }),
+    sep('edit-3'),
+    item('find', '텍스트 검색', { shortcut: 'Ctrl+F', disabled: needsDoc, run: () => go('find') }),
   ];
 
   // 기능: 원본 파일/OCR/보안 메뉴에 흩어져 있던 별도 기능을 한곳에 모았다. 기능끼리는 구분선으로 나눈다.

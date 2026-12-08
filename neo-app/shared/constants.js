@@ -49,7 +49,7 @@ export const APP_GIT_TAG = formatAppGitTag(APP_VERSION);
  * Package build id (YYMMDD_HHMMSS). Rewritten by `npm run build:release*`
  * (scripts/sync-build-stamp.mjs); matches the suffix of the produced files.
  */
-export const APP_BUILD_STAMP = '261208_223207';
+export const APP_BUILD_STAMP = '261208_225929';
 
 /**
  * Preferred local web server port (127.0.0.1). If busy, the app tries the next free ports.
