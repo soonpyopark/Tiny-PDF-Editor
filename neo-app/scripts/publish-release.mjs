@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * npm run publish:release -- --notes-file=<노트.md>   ("배포해줘" 의 마지막 단계)
+ * npm run publish:release -- --notes-file=<노트.md> --history-summary-file=<이력.md>
  *
  * 버전·빌드는 끝나 있어야 한다 (순서는 .cursor/rules/deploy.mdc):
  *   npm run version:bump → npm run build:release(:mac) → 커밋 → 이 스크립트
@@ -11,11 +11,12 @@
  *   3. GitHub Release(제목 `v1.0.0.N`)를 만들고 산출물을 올림
  *        Windows: .msi + 포터블 .zip      macOS: .dmg + -mac- .zip
  *      릴리스가 이미 있으면(예: Windows 가 먼저 올린 뒤 macOS) 파일만 추가로 올린다.
- *      새 릴리스 본문에는 직전 릴리스의 「변경」(+ 이미 쌓인 이력)을 「이전 버전 이력」으로 이어 붙인다.
+ *      새 릴리스 본문의 「이전 버전 이력」에는 버전 범위와 주요 변경 요약만 넣는다.
  *   4. 업로드를 확인한 뒤에만 **이전 릴리스와 이전 태그를 모두 삭제** (원격 + 로컬)
  *        삭제한 태그와 커밋 SHA 는 .cache/logs/publish-release.log 에 남는다 (복구용).
  *
  * 옵션: --notes="…" | --notes-file=경로   (릴리스를 새로 만들 때 필요)
+ *       --history-summary-file=경로        (이전 릴리스가 있을 때 필요)
  *       --dry-run          아무것도 바꾸지 않고 할 일만 출력
  *       --keep-previous    이전 릴리스·태그를 지우지 않음
  */
@@ -98,31 +99,7 @@ function semverOf(version) {
 }
 
 const HISTORY_HEADING = '## 이전 버전 이력';
-
-/**
- * 릴리스 본문에서 `## 변경` 구간만 꺼낸다. 없으면 파일·이력 제목을 뺀 나머지를 쓴다.
- * @param {string} body
- */
-function extractChanges(body) {
-  const text = String(body ?? '').replace(/\r\n/g, '\n');
-  // /m 을 쓰지 않는다. $ 가 줄 끝에 매칭되면 변경 첫 줄만 잘린다.
-  const match = /^##\s*변경\s*\n([\s\S]*?)(?=\n##\s|$)/i.exec(text);
-  if (match) return match[1].trim();
-  return text
-    .replace(/^##\s*파일\s*\n[\s\S]*?(?=\n##\s|$)/gi, '')
-    .replace(/^##\s*이전 버전 이력\s*\n[\s\S]*$/gi, '')
-    .trim();
-}
-
-/**
- * 이미 쌓여 있던 `## 이전 버전 이력` 아래 내용(제목 줄 제외).
- * @param {string} body
- */
-function extractPriorHistory(body) {
-  const text = String(body ?? '').replace(/\r\n/g, '\n');
-  const match = /^##\s*이전 버전 이력\s*\n([\s\S]*)$/im.exec(text);
-  return match ? match[1].trim() : '';
-}
+const SUMMARY_TITLE = /^### v\d+\.\d+\.\d+(?:\.\d+)?(?:~v\d+\.\d+\.\d+(?:\.\d+)?)?$/;
 
 /**
  * 지우기 직전 Latest 릴리스(이번 태그 제외). 없으면 null.
@@ -137,28 +114,39 @@ function fetchPreviousRelease(repo, keepTag) {
     list.find((item) => item.isLatest && !item.isDraft && item.tagName !== keepTag) ||
     list.find((item) => !item.isDraft && item.tagName !== keepTag);
   if (!candidate?.tagName) return null;
-  return JSON.parse(
-    gh(['release', 'view', candidate.tagName, '--repo', repo, '--json', 'body,name,tagName']).stdout,
-  );
+  return candidate;
 }
 
 /**
- * 새 노트 + 파일 목록 + (있으면) 이전 릴리스 본문을 이력으로 이어 붙인 마크다운.
- * 이전 릴리스를 지우기 전에 호출해야 이력이 남는다.
+ * 새 노트 + 파일 목록 + (있으면) 이전 릴리스 핵심 요약.
  * @param {string} notes
  * @param {string[]} fileNames
- * @param {{ body?: string, name?: string, tagName?: string } | null} previous
+ * @param {string} [historySummary] 버전 범위 제목 한 줄과 요약 글머리표
  */
-function releaseBody(notes, fileNames, previous = null) {
-  let text = `## 변경\n${notes.trim()}\n\n## 파일\n${fileNames.map((name) => `- ${name}`).join('\n')}\n`;
-  const prevBody = String(previous?.body ?? '').trim();
-  if (!prevBody) return text;
-  const title = previous.name || previous.tagName || '이전 버전';
-  const changes = extractChanges(prevBody) || '(이전 변경 내용 없음)';
-  const prior = extractPriorHistory(prevBody);
-  text += `\n${HISTORY_HEADING}\n\n### ${title}\n${changes}\n`;
-  if (prior) text += `\n${prior}\n`;
-  return text;
+function releaseBody(notes, fileNames, historySummary = '') {
+  const text = `## 변경\n${notes.trim()}\n\n## 파일\n${fileNames.map((name) => `- ${name}`).join('\n')}\n`;
+  if (!historySummary.trim()) return text;
+  const [title, ...bullets] = lines(historySummary);
+  if (!SUMMARY_TITLE.test(title) || !bullets.length || bullets.some((line) => !/^-\s+\S/.test(line))) {
+    fail('이력 파일에는 ### v1.0.0.8~v1.0.1.7 형식의 제목 한 줄과 - 로 시작하는 요약을 작성하세요.');
+  }
+  return `${text}\n${HISTORY_HEADING}\n\n${title}\n${bullets.join('\n')}\n`;
+}
+
+function appendReleaseFiles(body, fileNames) {
+  const text = body.replace(/\r\n/g, '\n').trimEnd();
+  const section = /^(## 파일\n)([\s\S]*?)(?=^## |(?![\s\S]))/m;
+  const match = section.exec(text);
+  const existing = new Set(lines(match?.[2]).map((line) => line.replace(/^-\s+/, '')));
+  const additions = fileNames.filter((name) => !existing.has(name)).map((name) => `- ${name}`);
+  if (!additions.length) return body;
+  if (match) {
+    return text.replace(section, (_, heading, entries) => `${heading}${entries.trimEnd()}\n${additions.join('\n')}\n\n`).trimEnd() + '\n';
+  }
+  const historyStart = text.indexOf(`\n${HISTORY_HEADING}\n`);
+  const block = `## 파일\n${additions.join('\n')}`;
+  if (historyStart === -1) return `${text}\n\n${block}\n`;
+  return `${text.slice(0, historyStart).trimEnd()}\n\n${block}\n\n${text.slice(historyStart + 1)}\n`;
 }
 
 function main() {
@@ -193,6 +181,18 @@ function main() {
   const fileNames = artifacts.map((file) => path.basename(file));
   log(`산출물: ${fileNames.join(', ')}`);
 
+  let newBody;
+  if (!releaseExists) {
+    const notesFile = argValue('--notes-file');
+    const notes = argValue('--notes') ?? (notesFile ? fs.readFileSync(path.resolve(notesFile), 'utf8') : '');
+    if (!notes.trim()) fail('릴리스를 새로 만들려면 --notes="…" 또는 --notes-file=경로 가 필요합니다.');
+    const previous = fetchPreviousRelease(repo, tag);
+    const summaryFile = argValue('--history-summary-file');
+    const summary = summaryFile ? fs.readFileSync(path.resolve(summaryFile), 'utf8') : '';
+    if (previous && !summary.trim()) fail(`이전 릴리스 ${previous.tagName}의 핵심 요약을 --history-summary-file=경로 로 지정하세요.`);
+    newBody = releaseBody(notes, fileNames, previous ? summary : '');
+  }
+
   /* ---- 2. 태그·push ---------------------------------------------------- */
   if (!releaseExists) {
     const head = lines(git(['rev-parse', 'HEAD']).stdout)[0];
@@ -212,27 +212,19 @@ function main() {
 
   /* ---- 3. 릴리스 -------------------------------------------------------- */
   if (!releaseExists) {
-    const notesFile = argValue('--notes-file');
-    const notes = argValue('--notes') ?? (notesFile ? fs.readFileSync(path.resolve(notesFile), 'utf8') : '');
-    if (!notes.trim()) fail('릴리스를 새로 만들려면 --notes="…" 또는 --notes-file=경로 가 필요합니다.');
-    // 이전 릴리스는 곧 지우므로, 본문을 이력으로 먼저 이어 붙인다.
-    const previous = fetchPreviousRelease(repo, tag);
-    if (previous?.tagName) log(`이전 릴리스 본문을 이력에 포함: ${previous.name || previous.tagName}`);
-    else log('이전 릴리스가 없어 이력 없이 본문만 작성합니다.');
     const bodyFile = path.join(root, '.cache', 'release-body.md');
     fs.mkdirSync(path.dirname(bodyFile), { recursive: true });
-    fs.writeFileSync(bodyFile, releaseBody(notes, fileNames, previous), 'utf8');
+    fs.writeFileSync(bodyFile, newBody, 'utf8');
     gh(
       ['release', 'create', tag, ...artifacts, '--repo', repo, '--verify-tag', '--title', title, '--notes-file', bodyFile, '--latest'],
       { mutating: true },
     );
   } else {
     gh(['release', 'upload', tag, ...artifacts, '--repo', repo, '--clobber'], { mutating: true });
-    // 본문의 "## 파일" 목록에 새 파일을 이어 붙인다.
+    // macOS 산출물을 이전 버전 이력이 아닌 "## 파일" 구간에 넣는다.
     const body = JSON.parse(gh(['release', 'view', tag, '--repo', repo, '--json', 'body']).stdout).body ?? '';
-    const missing = fileNames.filter((name) => !body.includes(name));
-    if (missing.length > 0) {
-      const next = `${body.trimEnd()}\n${missing.map((name) => `- ${name}`).join('\n')}\n`;
+    const next = appendReleaseFiles(body, fileNames);
+    if (next !== body) {
       const bodyFile = path.join(root, '.cache', 'release-body.md');
       fs.mkdirSync(path.dirname(bodyFile), { recursive: true });
       fs.writeFileSync(bodyFile, next, 'utf8');
@@ -306,7 +298,7 @@ function cleanupPrevious(repo, keepTag) {
   if (!dryRun) log(`삭제 기록(커밋 SHA 포함): ${path.relative(repoRoot, logFile)}`);
 }
 
-export { HISTORY_HEADING, extractChanges, extractPriorHistory, releaseBody };
+export { appendReleaseFiles, releaseBody };
 
 const isMain =
   process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);

@@ -7,6 +7,7 @@ import { APP_ID, APP_NAME } from './shared/constants.js';
 import { registerCoreApi } from './electron/api/coreApi.js';
 import { setAppContext } from './electron/context.js';
 import { createEnvReader } from './electron/envConfig.js';
+import { resolveExternalPaths as resolvePathsFromArgs } from './electron/externalPaths.mjs';
 import { createServerManager } from './electron/httpServer.js';
 import { registerModules } from './electron/modules/index.js';
 import { disposeEngineSession } from './electron/modules/pdf.js';
@@ -15,7 +16,6 @@ import {
   ensurePrintService,
   handOffToLightWatcher,
   keepWatchAfterQuit,
-  resolveExternalPaths,
   watchInProcess,
 } from './electron/printService.js';
 import { runtime } from './electron/runtime.js';
@@ -143,7 +143,8 @@ let appUrlBase = '';
  */
 const printWatchMode = process.argv.includes(WATCH_FLAG);
 
-const gotLock = printWatchMode ? true : app.requestSingleInstanceLock();
+// Electron can reorder/append its own argv in second-instance; carry the original arguments too.
+const gotLock = printWatchMode ? true : app.requestSingleInstanceLock({ argv: process.argv });
 if (printWatchMode) {
   app.whenReady().then(runPrintWatchMode).catch(() => app.exit(1));
 } else if (!gotLock) {
@@ -151,12 +152,13 @@ if (printWatchMode) {
   // 인쇄·파일 열기 때마다 뜨는 일이므로 대화상자 없이 조용히 끝낸다.
   app.exit(0);
 } else {
-  app.on('second-instance', (_event, argv, workingDirectory) => {
+  app.on('second-instance', (_event, argv, workingDirectory, data) => {
     // 첨부 PDF 더블클릭: 임시 파일이 늦게 생길 수 있고, 메인 창을 먼저 올리면
     // 이전에 보던 문서가 앞에 보여 "예전 파일이 열렸다"고 느낀다.
     // 경로가 있으면 그 파일을 연 창이 포커스를 잡고, 경로가 없을 때만 메인 창을 올린다.
     void (async () => {
-      const paths = await resolveExternalPaths(argv, workingDirectory);
+      const sourceArgs = Array.isArray(data?.argv) ? data.argv : argv;
+      const paths = await resolveExternalPaths(sourceArgs, workingDirectory);
       if (paths.length) {
         deliverExternalPaths(paths);
         return;
@@ -188,6 +190,11 @@ function focusMainWindow() {
 /* -------------------------------------------------------------------------- */
 /* 외부에서 넘어온 파일 (인쇄 PDF, 더블클릭/연결 프로그램, 명령줄)           */
 /* -------------------------------------------------------------------------- */
+
+function resolveExternalPaths(argv, cwd) {
+  const skipPaths = isDev ? [process.execPath, app.getAppPath()] : [process.execPath];
+  return resolvePathsFromArgs(argv, cwd, { skipPaths });
+}
 
 /** @param {string[]} paths */
 function deliverExternalPaths(paths) {
@@ -271,8 +278,8 @@ async function boot() {
   // 시작 인자(인쇄 PDF, 연결 프로그램으로 연 파일)의 첫 경로는 창 주소로, 나머지는 준비 뒤 전달한다.
   // 웹 첨부는 실행 직후 파일이 아직 없을 수 있어 짧게 기다린다.
   const startupPaths = await resolveExternalPaths(process.argv);
+  pendingOpenPaths.unshift(...startupPaths.slice(1));
   createMainWindow(info.appUrl, startupPaths[0] ?? '');
-  if (startupPaths.length > 1) deliverExternalPaths(startupPaths.slice(1));
   if (startupPaths.length) console.log('[open] startup paths:', startupPaths.join(' | '));
   trayController = createTrayController({
     resolveIconPath,

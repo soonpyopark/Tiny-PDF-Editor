@@ -625,11 +625,11 @@ export function register() {
     const options = {
       title: 'PDF 열기',
       filters: OPEN_FILTERS_WITH_ALL,
-      properties: ['openFile'],
+      properties: ['openFile', 'multiSelections'],
     };
     const picked = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
     if (picked.canceled || !picked.filePaths[0]) return { canceled: true };
-    return { canceled: false, path: picked.filePaths[0] };
+    return { canceled: false, path: picked.filePaths[0], paths: picked.filePaths };
   });
 
   defineApi('pdf.openTargetGet', 'user', async () => ({ openInNewWindow: readOpenInNewWindow() }));

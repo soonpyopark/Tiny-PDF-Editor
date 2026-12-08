@@ -388,7 +388,7 @@ export default function PageSide({
   );
 }
 
-/** Viewer-edge panel toggle — matches DocumentTab.panel_toggle_btn (parent=viewer, move(0,20)). */
+/** Panel toggle centered vertically on the viewer's left edge. */
 export function PanelToggleTab({ collapsed, onToggle }) {
   const points = collapsed ? '5,3 11,8 5,13' : '9,3 3,8 9,13';
   return (
@@ -398,7 +398,7 @@ export function PanelToggleTab({ collapsed, onToggle }) {
       aria-label={collapsed ? '패널 펼치기' : '패널 접기'}
       aria-expanded={!collapsed}
       onClick={onToggle}
-      className="absolute left-0 top-5 z-30 flex h-12 w-3.5 items-center justify-center rounded-r-[7px] border border-l-0 border-[#cccccc] bg-[#e4e4e4] text-[13px] font-bold text-[#555] hover:bg-[#d3d3d3] hover:text-[#222]"
+      className="absolute left-0 top-1/2 z-30 flex h-12 w-3.5 -translate-y-1/2 items-center justify-center rounded-r-[7px] border border-l-0 border-[#cccccc] bg-[#e4e4e4] text-[13px] font-bold text-[#555] hover:bg-[#d3d3d3] hover:text-[#222]"
     >
       <svg viewBox="0 0 14 16" width="12" height="12" aria-hidden="true">
         <polygon points={points} fill="currentColor" />

@@ -3,75 +3,52 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { pathToFileURL } from 'node:url';
+import { resolveExternalPaths } from '../electron/externalPaths.mjs';
 
-// printService 는 electron app 에 의존하므로, 경로 유틸만 분리해 둔 동작을 여기서 재현한다.
-function candidatePathsFromArgv(argv, cwd, skipPaths = []) {
-  const skip = new Set(skipPaths.map((item) => path.resolve(item).toLowerCase()));
-  const result = [];
-  const seen = new Set();
-  for (const raw of argv.slice(1)) {
-    const arg = String(raw ?? '').trim();
-    if (!arg || arg.startsWith('--') || (arg.startsWith('-') && arg.length <= 3)) continue;
-    const full = path.resolve(cwd, arg);
-    const key = full.toLowerCase();
-    if (skip.has(key) || seen.has(key)) continue;
-    seen.add(key);
-    result.push(full);
-  }
-  return result;
-}
-
-function pathsFromArgv(argv, cwd, skipPaths = []) {
-  return candidatePathsFromArgv(argv, cwd, skipPaths).filter((full) => {
-    try {
-      return fs.statSync(full).isFile();
-    } catch {
-      return false;
-    }
-  });
-}
-
-async function resolveExternalPaths(argv, cwd, options = {}, skipPaths = []) {
-  const waitMs = Math.max(0, Number(options.waitMs) || 2000);
-  const stepMs = Math.max(50, Number(options.stepMs) || 100);
-  const existing = pathsFromArgv(argv, cwd, skipPaths);
-  if (existing.length) return existing;
-  const candidates = candidatePathsFromArgv(argv, cwd, skipPaths);
-  if (!candidates.length || waitMs <= 0) return [];
-  const deadline = Date.now() + waitMs;
-  while (Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, stepMs));
-    const found = candidates.filter((full) => {
-      try {
-        return fs.statSync(full).isFile();
-      } catch {
-        return false;
-      }
-    });
-    if (found.length) return found;
-  }
-  return [];
-}
-
-test('pathsFromArgv skips flags and keeps existing files', () => {
+function tempDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'neo-ext-'));
-  const file = path.join(dir, 'a.pdf');
-  fs.writeFileSync(file, '%PDF');
-  const found = pathsFromArgv(['app.exe', '--foo', file, '-v'], dir, ['app.exe']);
-  assert.deepEqual(found, [file]);
-  fs.rmSync(dir, { recursive: true, force: true });
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+test('external paths keep order and skip flags, directories, launcher and duplicate paths', async (t) => {
+  const dir = tempDir(t);
+  const first = path.join(dir, '첫 문서.pdf');
+  const second = path.join(dir, 'second.pdf');
+  const launcher = path.join(dir, 'app.exe');
+  for (const file of [first, second, launcher]) fs.writeFileSync(file, '');
+  const found = await resolveExternalPaths(
+    [launcher, launcher, '--foo', '첫 문서.pdf', dir, second, '-v', first],
+    dir,
+    { skipPaths: [launcher], waitMs: 0 },
+  );
+  assert.deepEqual(found, [first, second]);
 });
 
-test('resolveExternalPaths waits for a late temp file', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'neo-ext-wait-'));
-  const file = path.join(dir, 'late.pdf');
-  const argv = ['app.exe', file];
-  setTimeout(() => fs.writeFileSync(file, '%PDF'), 250);
-  const found = await resolveExternalPaths(argv, dir, { waitMs: 1500, stepMs: 50 }, ['app.exe']);
-  assert.deepEqual(found, [file]);
-  fs.rmSync(dir, { recursive: true, force: true });
+test('one-file print or browser attachment launch waits for a late file', async (t) => {
+  const dir = tempDir(t);
+  const late = path.join(dir, 'late.pdf');
+  setTimeout(() => fs.writeFileSync(late, ''), 100);
+  const found = await resolveExternalPaths(['app.exe', late], dir, { waitMs: 1500, stepMs: 50 });
+  assert.deepEqual(found, [late]);
 });
 
-// silence unused import in some runners
-void pathToFileURL;
+test('external batch retains late files even if some files already exist', async (t) => {
+  const dir = tempDir(t);
+  const late = path.join(dir, 'late.pdf');
+  const existing = path.join(dir, 'existing.pdf');
+  const later = path.join(dir, 'later.pdf');
+  fs.writeFileSync(existing, '');
+  setTimeout(() => fs.writeFileSync(late, ''), 100);
+  setTimeout(() => fs.writeFileSync(later, ''), 200);
+  const found = await resolveExternalPaths(['app.exe', late, existing, later], dir, { waitMs: 1500, stepMs: 50 });
+  assert.deepEqual(found, [late, existing, later]);
+});
+
+test('external batch returns available files if an attachment never arrives', async (t) => {
+  const dir = tempDir(t);
+  const existing = path.join(dir, 'existing.pdf');
+  fs.writeFileSync(existing, '');
+  const found = await resolveExternalPaths(['app.exe', 'missing.pdf', existing], dir, { waitMs: 20 });
+  assert.deepEqual(found, [existing]);
+});
