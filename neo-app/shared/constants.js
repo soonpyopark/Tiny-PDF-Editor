@@ -27,7 +27,7 @@ export const APP_FILE_NAME = 'TinyPDFEditor-NEO';
  *
  * 끝자리 N(0–9)은 `npm run version:bump` 가 올린다 (`1.0.0.9` → `1.0.1.0`). 직접 고치지 않는다.
  */
-export const APP_VERSION = '1.0.2.0';
+export const APP_VERSION = '1.0.2.1';
 
 /**
  * Git 태그 문자열. `1.0.0.1` → `v1.0.0-1`
@@ -49,7 +49,7 @@ export const APP_GIT_TAG = formatAppGitTag(APP_VERSION);
  * Package build id (YYMMDD_HHMMSS). Rewritten by `npm run build:release*`
  * (scripts/sync-build-stamp.mjs); matches the suffix of the produced files.
  */
-export const APP_BUILD_STAMP = '261209_001531';
+export const APP_BUILD_STAMP = '261209_091530';
 
 /**
  * Preferred local web server port (127.0.0.1). If busy, the app tries the next free ports.
