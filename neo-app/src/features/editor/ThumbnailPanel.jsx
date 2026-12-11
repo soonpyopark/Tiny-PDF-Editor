@@ -494,7 +494,7 @@ export default function ThumbnailPanel({
         ref={listRef}
         data-thumb-nav=""
         tabIndex={0}
-        className={`relative min-h-0 flex-1 p-2 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-app-accent/50 ${
+        className={`relative min-h-0 flex-1 p-2 outline-none ${
           // 빈 문서에서는 안내 문구·드롭만 있으므로 세로 스크롤이 생기지 않게 한다.
           pageCount > 0 || pending ? 'overflow-auto' : 'overflow-hidden'
         }`}

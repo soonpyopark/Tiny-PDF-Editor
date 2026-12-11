@@ -2454,7 +2454,7 @@ export default function EditorPage({
             ref={viewRef}
             data-viewer-nav=""
             tabIndex={-1}
-            className="min-h-0 flex-1 overflow-auto outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-app-accent/40"
+            className="min-h-0 flex-1 overflow-auto outline-none"
             onScroll={onViewerScroll}
             onMouseDown={(event) => {
               // 입력칸이 아니면 본문에 키보드 포커스를 둔다 (썸네일 Tab 왕복·Space 스크롤용).

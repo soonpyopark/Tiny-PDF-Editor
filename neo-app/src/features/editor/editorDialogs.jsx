@@ -2,6 +2,15 @@ import { useEffect, useState } from 'react';
 
 /** Matches pdf_editor.document.OPTIMIZE_DPI_CHOICES / OptimizeSizeOptions. */
 export const OPTIMIZE_DPI_CHOICES = [36, 48, 72, 96, 120, 150, 200, 300, 400, 600];
+/** Matches pdf_editor.document.MIN_IMAGE_DPI and the image-export DPI cap. */
+export const OPTIMIZE_DPI_MIN = 24;
+export const OPTIMIZE_DPI_MAX = 600;
+
+function clampOptimizeDpi(value) {
+  const n = Math.round(Number(value));
+  if (!Number.isFinite(n)) return 150;
+  return Math.min(OPTIMIZE_DPI_MAX, Math.max(OPTIMIZE_DPI_MIN, n));
+}
 
 const overlayClass =
   'fixed inset-0 z-[2000] flex items-center justify-center bg-[rgba(32,33,36,0.4)] p-4';
@@ -18,18 +27,25 @@ const btnGhost = `${btnBase} text-slate-700 hover:bg-slate-100`;
  * @param {{ open: boolean, onClose: () => void, onApply: (options: { dpi: number, quality: number, sizePercent: number }) => void, sourceDpi?: number | null }} props
  */
 export function ReduceSizeDialog({ open, onClose, onApply, sourceDpi = null }) {
-  const [dpi, setDpi] = useState(150);
+  const [dpiChoice, setDpiChoice] = useState('150');
+  const [customDpi, setCustomDpi] = useState(150);
   const [quality, setQuality] = useState(100);
   const [sizePercent, setSizePercent] = useState(100);
+  const customDpiMode = dpiChoice === 'custom';
 
   useEffect(() => {
     if (!open) return;
-    setDpi(150);
+    setDpiChoice('150');
+    setCustomDpi(150);
     setQuality(100);
     setSizePercent(100);
   }, [open]);
 
   if (!open) return null;
+
+  function applyDpi() {
+    return customDpiMode ? clampOptimizeDpi(customDpi) : clampOptimizeDpi(dpiChoice);
+  }
 
   return (
     <div className={overlayClass} role="presentation" onClick={onClose}>
@@ -46,23 +62,49 @@ export function ReduceSizeDialog({ open, onClose, onApply, sourceDpi = null }) {
         <fieldset className="mt-4 rounded-lg border border-slate-200 p-3">
           <legend className="px-1 text-sm font-semibold text-slate-800">이미지 설정 조정</legend>
           <div className="grid gap-3">
-            <label className={`grid gap-1 ${labelClass}`}>
-              <span>
-                이미지 압축 해상도
-                {sourceDpi ? (
-                  <span className="ml-1.5 text-xs text-slate-500" data-source-dpi={sourceDpi}>
-                    (원본 : {sourceDpi}dpi)
-                  </span>
-                ) : null}
-              </span>
-              <select className={fieldClass} value={dpi} onChange={(e) => setDpi(Number(e.target.value))}>
-                {OPTIMIZE_DPI_CHOICES.map((value) => (
-                  <option key={value} value={value}>
-                    {value}dpi
-                  </option>
-                ))}
-              </select>
-            </label>
+            <div className="grid gap-1">
+              <label className={`grid gap-1 ${labelClass}`}>
+                <span>
+                  이미지 압축 해상도
+                  {sourceDpi ? (
+                    <span className="ml-1.5 text-xs text-slate-500" data-source-dpi={sourceDpi}>
+                      (원본 : {sourceDpi}dpi)
+                    </span>
+                  ) : null}
+                </span>
+                <select
+                  className={fieldClass}
+                  value={dpiChoice}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setDpiChoice(next);
+                    if (next !== 'custom') setCustomDpi(clampOptimizeDpi(next));
+                  }}
+                >
+                  {OPTIMIZE_DPI_CHOICES.map((value) => (
+                    <option key={value} value={String(value)}>
+                      {value}dpi
+                    </option>
+                  ))}
+                  <option value="custom">사용자 정의</option>
+                </select>
+              </label>
+              {customDpiMode ? (
+                <label className={`grid gap-1 ${labelClass}`}>
+                  사용자 정의 해상도 (dpi)
+                  <input
+                    type="number"
+                    min={OPTIMIZE_DPI_MIN}
+                    max={OPTIMIZE_DPI_MAX}
+                    step={1}
+                    className={fieldClass}
+                    value={customDpi}
+                    onChange={(e) => setCustomDpi(clampOptimizeDpi(e.target.value))}
+                    autoFocus
+                  />
+                </label>
+              ) : null}
+            </div>
             <label className={`grid gap-1 ${labelClass}`}>
               이미지 품질
               <input
@@ -98,7 +140,7 @@ export function ReduceSizeDialog({ open, onClose, onApply, sourceDpi = null }) {
           <button
             type="button"
             className={btnPrimary}
-            onClick={() => onApply({ dpi, quality, sizePercent })}
+            onClick={() => onApply({ dpi: applyDpi(), quality, sizePercent })}
           >
             적용
           </button>
