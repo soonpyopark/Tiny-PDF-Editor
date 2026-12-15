@@ -7,11 +7,88 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { BrowserWindow, dialog, shell } from 'electron';
+import { fileURLToPath } from 'node:url';
+import { app, BrowserWindow, dialog, shell } from 'electron';
 import { convertToHwpx, markdownToHwpx, parse } from 'kordoc';
 import { ApiError, defineApi } from '../api/registry.js';
 
 const prefsPath = path.join(os.homedir(), '.tiny-pdf-editor-neo', 'hwpx-convert.json');
+const here = path.dirname(fileURLToPath(import.meta.url));
+
+/**
+ * 이미지·스캔 PDF HWPX 변환은 kordoc OCR(PP-OCRv5)이 필요하다.
+ * 기본은 Hugging Face 에서 ~/.cache/kordoc 으로 받는데, 교육망·폐쇄망에서는 실패한다.
+ * 엔진에 이미 같은 모델이 들어 있으므로 KORDOC_MODEL_CACHE 로 그 경로를 쓰게 한다.
+ */
+function ensureKordocModelCache() {
+  if (String(process.env.KORDOC_MODEL_CACHE || '').trim()) return process.env.KORDOC_MODEL_CACHE;
+
+  const bundledCandidates = [];
+  if (app.isPackaged && process.resourcesPath) {
+    bundledCandidates.push(path.join(process.resourcesPath, 'engine', '_internal', 'ocr', 'models'));
+  }
+  bundledCandidates.push(
+    path.resolve(here, '../../.engine-build/dist/tiny-pdf-engine/_internal/ocr/models'),
+  );
+
+  const bundledModels = bundledCandidates.find(
+    (dir) =>
+      fs.existsSync(path.join(dir, 'det.onnx')) &&
+      fs.existsSync(path.join(dir, 'rec_korean.onnx')) &&
+      fs.existsSync(path.join(dir, 'rec_korean.yml')),
+  );
+  if (!bundledModels) return null;
+
+  const cacheRoot = path.join(app.getPath('userData'), 'kordoc-model-cache');
+  const ppocrLink = path.join(cacheRoot, 'ppocr');
+  try {
+    fs.mkdirSync(cacheRoot, { recursive: true });
+    let needLink = true;
+    try {
+      const st = fs.lstatSync(ppocrLink);
+      if (st.isDirectory()) {
+        // 이미 연결·폴더가 있고 모델이 보이면 재사용
+        if (fs.existsSync(path.join(ppocrLink, 'det.onnx'))) needLink = false;
+        else fs.rmSync(ppocrLink, { recursive: true, force: true });
+      } else {
+        fs.rmSync(ppocrLink, { recursive: true, force: true });
+      }
+    } catch {
+      /* missing */
+    }
+    if (needLink) {
+      try {
+        fs.symlinkSync(bundledModels, ppocrLink, 'junction');
+      } catch {
+        // 정션 실패 시 파일을 복사 (약 18MB, 한 번만)
+        fs.mkdirSync(ppocrLink, { recursive: true });
+        for (const name of ['det.onnx', 'rec_korean.onnx', 'rec_korean.yml']) {
+          fs.copyFileSync(path.join(bundledModels, name), path.join(ppocrLink, name));
+        }
+      }
+    }
+    process.env.KORDOC_MODEL_CACHE = cacheRoot;
+    return cacheRoot;
+  } catch (err) {
+    console.warn('[hwpx] kordoc model cache setup failed:', err);
+    return null;
+  }
+}
+
+function friendlyHwpxError(err) {
+  const message = err instanceof Error ? err.message : String(err || '');
+  if (
+    /KORDOC_OFFLINE|모델 다운로드|huggingface\.co|ENOTFOUND|ECONN|ETIMEDOUT|network|네트워크|폐쇄망/i.test(
+      message,
+    )
+  ) {
+    return new ApiError(
+      '이미지·스캔본을 읽으려면 OCR 모델이 필요합니다. 인터넷이 막힌 환경에서는 앱에 포함된 모델을 쓰도록 설정했는데도 실패했습니다. 앱을 최신 버전으로 설치했는지 확인해 주세요.\n\n' +
+        message,
+    );
+  }
+  return err instanceof ApiError ? err : new ApiError(message || '변환하지 못했습니다.');
+}
 
 const OPEN_FILTERS = [
   { name: 'PDF', extensions: ['pdf'] },
@@ -164,12 +241,18 @@ async function fileToMarkdown(source, opts = {}) {
     return { markdown: `# ${stem}\n\n${text}`, images: {} };
   }
 
+  ensureKordocModelCache();
   const parseOpts = {};
   if (opts.password) parseOpts.password = String(opts.password);
-  const result = await parse(source, parseOpts);
+  let result;
+  try {
+    result = await parse(source, parseOpts);
+  } catch (err) {
+    throw friendlyHwpxError(err);
+  }
   if (!result?.success) {
     const message = result?.error || result?.warnings?.[0]?.message || '문서를 읽지 못했습니다.';
-    throw new ApiError(String(message));
+    throw friendlyHwpxError(new Error(String(message)));
   }
   const markdown = String(result.markdown || '').trim();
   if (!markdown) throw new ApiError('문서에서 변환할 내용을 찾지 못했습니다.');
@@ -243,6 +326,8 @@ function resolveTarget(source, { besideSource, folder, overwrite }) {
 }
 
 export function register() {
+  ensureKordocModelCache();
+
   defineApi('hwpx.convertState', 'user', async () => {
     const prefs = readPrefs();
     return {
@@ -306,10 +391,14 @@ export function register() {
       overwrite: Boolean(body?.overwrite),
     });
 
-    const buffer = await sourceToHwpxBuffer(source, {
-      password: body?.password ? String(body.password) : undefined,
-    });
-    fs.writeFileSync(target, buffer);
+    try {
+      const buffer = await sourceToHwpxBuffer(source, {
+        password: body?.password ? String(body.password) : undefined,
+      });
+      fs.writeFileSync(target, buffer);
+    } catch (err) {
+      throw friendlyHwpxError(err);
+    }
 
     const prev = readPrefs();
     writePrefs({
@@ -336,26 +425,30 @@ export function register() {
         ? /** @type {Record<string, string>} */ (body.passwords)
         : {};
 
-    const parts = [];
-    /** @type {Record<string, Uint8Array>} */
-    const mergedImages = {};
-    let serial = 0;
-    for (const filePath of paths) {
-      if (!fs.existsSync(filePath)) throw new ApiError(`파일을 찾을 수 없습니다: ${path.basename(filePath)}`);
-      const ext = extOf(filePath);
-      if (!SUPPORTED_EXT.has(ext)) throw new ApiError(`변환할 수 없는 파일 형식입니다: ${path.basename(filePath)}`);
-      // 병합에서는 HWPX/HWP 모두 내용 파싱
-      const parsed = await fileToMarkdown(filePath, { password: passwords[filePath] });
-      serial += 1;
-      const remapped = remapImagesForMerge(parsed.markdown, parsed.images, serial);
-      Object.assign(mergedImages, remapped.images);
-      const title = path.basename(filePath);
-      parts.push(`# ${title}\n\n${remapped.markdown}`);
-    }
+    try {
+      const parts = [];
+      /** @type {Record<string, Uint8Array>} */
+      const mergedImages = {};
+      let serial = 0;
+      for (const filePath of paths) {
+        if (!fs.existsSync(filePath)) throw new ApiError(`파일을 찾을 수 없습니다: ${path.basename(filePath)}`);
+        const ext = extOf(filePath);
+        if (!SUPPORTED_EXT.has(ext)) throw new ApiError(`변환할 수 없는 파일 형식입니다: ${path.basename(filePath)}`);
+        // 병합에서는 HWPX/HWP 모두 내용 파싱
+        const parsed = await fileToMarkdown(filePath, { password: passwords[filePath] });
+        serial += 1;
+        const remapped = remapImagesForMerge(parsed.markdown, parsed.images, serial);
+        Object.assign(mergedImages, remapped.images);
+        const title = path.basename(filePath);
+        parts.push(`# ${title}\n\n${remapped.markdown}`);
+      }
 
-    const joined = parts.join('\n\n---\n\n');
-    const buffer = await markdownToHwpxBuffer(joined, mergedImages);
-    fs.writeFileSync(target, buffer);
+      const joined = parts.join('\n\n---\n\n');
+      const buffer = await markdownToHwpxBuffer(joined, mergedImages);
+      fs.writeFileSync(target, buffer);
+    } catch (err) {
+      throw friendlyHwpxError(err);
+    }
 
     const prev = readPrefs();
     writePrefs({ besideSource: prev.besideSource, saveFolder: folder });
