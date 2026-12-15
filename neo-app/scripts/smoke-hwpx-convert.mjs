@@ -20,13 +20,17 @@ app.on('window-all-closed', (event) => {
 
 async function fileToMarkdown(source) {
   const ext = path.extname(source).toLowerCase();
-  if (ext === '.md' || ext === '.markdown') return fs.readFileSync(source, 'utf8');
+  if (ext === '.md' || ext === '.markdown') return { markdown: fs.readFileSync(source, 'utf8'), images: {} };
   if (ext === '.txt' || ext === '.json' || ext === '.html' || ext === '.htm') {
-    return `# ${path.basename(source, ext)}\n\n${fs.readFileSync(source, 'utf8')}`;
+    return {
+      markdown: `# ${path.basename(source, ext)}\n\n${fs.readFileSync(source, 'utf8')}`,
+      images: {},
+    };
   }
   const result = await parse(source);
   if (!result?.success) throw new Error(result?.error || 'parse failed');
-  return String(result.markdown || '');
+  const images = Object.fromEntries((result.images ?? []).map((img) => [img.filename, img.data]));
+  return { markdown: String(result.markdown || ''), images };
 }
 
 async function main() {
@@ -36,19 +40,25 @@ async function main() {
   const pdf = path.resolve(root, '..', 'test_gray.pdf');
   if (!fs.existsSync(pdf)) throw new Error(`missing ${pdf}`);
 
-  const mdFromPdf = await fileToMarkdown(pdf);
-  const fromPdf = Buffer.from(await markdownToHwpx(mdFromPdf));
+  const pdfParsed = await fileToMarkdown(pdf);
+  const fromPdf = Buffer.from(
+    await markdownToHwpx(pdfParsed.markdown, Object.keys(pdfParsed.images).length ? { images: pdfParsed.images } : undefined),
+  );
   const outPdf = path.join(keepDir, 'from-pdf.hwpx');
   fs.writeFileSync(outPdf, fromPdf);
 
   const mdPath = path.join(keepDir, 'sample.md');
   fs.writeFileSync(mdPath, '# 스모크\n\n- 하나\n- 둘\n', 'utf8');
-  const fromMd = Buffer.from(await markdownToHwpx(await fileToMarkdown(mdPath)));
+  const mdParsed = await fileToMarkdown(mdPath);
+  const fromMd = Buffer.from(await markdownToHwpx(mdParsed.markdown));
   const outMd = path.join(keepDir, 'from-md.hwpx');
   fs.writeFileSync(outMd, fromMd);
 
   const merged = Buffer.from(
-    await markdownToHwpx(`# a\n\n${mdFromPdf}\n\n---\n\n# b\n\n${await fileToMarkdown(mdPath)}`),
+    await markdownToHwpx(
+      `# a\n\n${pdfParsed.markdown}\n\n---\n\n# b\n\n${mdParsed.markdown}`,
+      Object.keys(pdfParsed.images).length ? { images: pdfParsed.images } : undefined,
+    ),
   );
   const outMerge = path.join(keepDir, 'merged.hwpx');
   fs.writeFileSync(outMerge, merged);

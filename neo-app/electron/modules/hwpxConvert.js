@@ -3,6 +3,7 @@
  * HWP 단독 변환은 서식 보존 convertToHwpx(to-hwpx).
  * PDF로 변환하기와 같은 대화상자 UX를 위한 pick / convertOne / mergeRun API.
  */
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -108,20 +109,59 @@ function isMarkdownPath(filePath) {
 }
 
 /**
+ * kordoc parse() 결과의 images[] → markdownToHwpx 가 받는 { filename: bytes } 맵.
+ * CLI(`kordoc 문서.pdf -o 문서.hwpx`)와 같이 그림 실데이터를 넘겨야
+ * `![image](image_001.png)` 참조가 빈 placeholder 로 남지 않는다.
+ * @param {import('kordoc').ExtractedImage[] | undefined} extracted
+ * @returns {Record<string, Uint8Array>}
+ */
+function imagesFromParse(extracted) {
+  /** @type {Record<string, Uint8Array>} */
+  const images = {};
+  for (const img of extracted || []) {
+    const name = String(img?.filename || '').trim();
+    if (!name || !img?.data) continue;
+    images[name] = img.data instanceof Uint8Array ? img.data : new Uint8Array(img.data);
+  }
+  return images;
+}
+
+/**
+ * 병합 시 파일마다 image_001.png 가 겹치지 않게 파일명을 바꾸고 마크다운 참조도 함께 고친다.
+ * @param {string} markdown
+ * @param {Record<string, Uint8Array>} images
+ * @param {number} serial
+ * @returns {{ markdown: string, images: Record<string, Uint8Array> }}
+ */
+function remapImagesForMerge(markdown, images, serial) {
+  /** @type {Record<string, Uint8Array>} */
+  const remapped = {};
+  let text = markdown;
+  for (const [filename, data] of Object.entries(images)) {
+    const ext = path.extname(filename) || '.png';
+    const nextName = `merge_${serial}_${filename.replace(/[^\w.-]+/g, '_') || `image${ext}`}`;
+    remapped[nextName] = data;
+    // ![alt](filename) 과 HTML src="filename" 둘 다 교체
+    text = text.split(filename).join(nextName);
+  }
+  return { markdown: text, images: remapped };
+}
+
+/**
  * @param {string} source
  * @param {{ password?: string }} [opts]
- * @returns {Promise<string>}
+ * @returns {Promise<{ markdown: string, images: Record<string, Uint8Array> }>}
  */
 async function fileToMarkdown(source, opts = {}) {
   if (isMarkdownPath(source)) {
-    return fs.readFileSync(source, 'utf8');
+    return { markdown: fs.readFileSync(source, 'utf8'), images: {} };
   }
   // TXT/JSON/HTML 은 파일 내용을 마크다운 본문으로 (kordoc parse 대상 아님).
   const ext = extOf(source);
   if (ext === '.txt' || ext === '.json' || ext === '.html' || ext === '.htm') {
     const text = fs.readFileSync(source, 'utf8');
     const stem = path.basename(source, path.extname(source));
-    return `# ${stem}\n\n${text}`;
+    return { markdown: `# ${stem}\n\n${text}`, images: {} };
   }
 
   const parseOpts = {};
@@ -133,15 +173,42 @@ async function fileToMarkdown(source, opts = {}) {
   }
   const markdown = String(result.markdown || '').trim();
   if (!markdown) throw new ApiError('문서에서 변환할 내용을 찾지 못했습니다.');
-  return markdown;
+  const images = imagesFromParse(result.images);
+  // 스캔 이미지(PNG 등)는 페이지 그림 + OCR 글이 같이 나온다.
+  // 글이 있으면 그림 참조를 빼서 편집 가능한 한글 문서로 만들고,
+  // OCR이 비면 그림만이라도 HWPX에 넣는다.
+  if (isRasterImageExt(ext)) {
+    return preferEditableTextFromScan(markdown, images);
+  }
+  return { markdown, images };
+}
+
+function isRasterImageExt(ext) {
+  return ['.png', '.jpg', '.jpeg', '.bmp', '.gif', '.tif', '.tiff', '.webp'].includes(ext);
+}
+
+/**
+ * 스캔본 OCR 결과가 있으면 전체 페이지 그림 참조를 제거하고 글·표만 남긴다.
+ * @param {string} markdown
+ * @param {Record<string, Uint8Array>} images
+ */
+function preferEditableTextFromScan(markdown, images) {
+  const stripped = markdown
+    .replace(/^!\[[^\]]*]\((image_\d+\.[a-z0-9]+)\)\s*/gim, '')
+    .replace(/<img\b[^>]*\bsrc="(image_\d+\.[a-z0-9]+)"[^>]*>\s*/gi, '')
+    .trim();
+  if (!stripped) return { markdown, images };
+  return { markdown: stripped, images: {} };
 }
 
 /**
  * @param {string} markdown
+ * @param {Record<string, Uint8Array>} [images]
  * @returns {Promise<Buffer>}
  */
-async function markdownToHwpxBuffer(markdown) {
-  const data = await markdownToHwpx(markdown);
+async function markdownToHwpxBuffer(markdown, images = {}) {
+  const opts = Object.keys(images).length ? { images } : undefined;
+  const data = await markdownToHwpx(markdown, opts);
   return Buffer.from(data);
 }
 
@@ -161,8 +228,8 @@ async function sourceToHwpxBuffer(source, opts = {}) {
     return Buffer.from(bytes instanceof ArrayBuffer ? new Uint8Array(bytes) : bytes);
   }
   if (!SUPPORTED_EXT.has(ext)) throw new ApiError('변환할 수 없는 파일 형식입니다.');
-  const markdown = await fileToMarkdown(source, opts);
-  return markdownToHwpxBuffer(markdown);
+  const { markdown, images } = await fileToMarkdown(source, opts);
+  return markdownToHwpxBuffer(markdown, images);
 }
 
 function resolveTarget(source, { besideSource, folder, overwrite }) {
@@ -270,18 +337,24 @@ export function register() {
         : {};
 
     const parts = [];
+    /** @type {Record<string, Uint8Array>} */
+    const mergedImages = {};
+    let serial = 0;
     for (const filePath of paths) {
       if (!fs.existsSync(filePath)) throw new ApiError(`파일을 찾을 수 없습니다: ${path.basename(filePath)}`);
       const ext = extOf(filePath);
       if (!SUPPORTED_EXT.has(ext)) throw new ApiError(`변환할 수 없는 파일 형식입니다: ${path.basename(filePath)}`);
       // 병합에서는 HWPX/HWP 모두 내용 파싱
-      const markdown = await fileToMarkdown(filePath, { password: passwords[filePath] });
+      const parsed = await fileToMarkdown(filePath, { password: passwords[filePath] });
+      serial += 1;
+      const remapped = remapImagesForMerge(parsed.markdown, parsed.images, serial);
+      Object.assign(mergedImages, remapped.images);
       const title = path.basename(filePath);
-      parts.push(`# ${title}\n\n${markdown}`);
+      parts.push(`# ${title}\n\n${remapped.markdown}`);
     }
 
     const joined = parts.join('\n\n---\n\n');
-    const buffer = await markdownToHwpxBuffer(joined);
+    const buffer = await markdownToHwpxBuffer(joined, mergedImages);
     fs.writeFileSync(target, buffer);
 
     const prev = readPrefs();
@@ -294,7 +367,31 @@ export function register() {
     const filePath = String(body?.path || '').trim();
     if (!filePath || !fs.existsSync(filePath)) throw new ApiError('파일을 찾을 수 없습니다.');
     const err = await shell.openPath(filePath);
-    if (err) throw new ApiError(err);
-    return { ok: true };
+    if (!err) return { ok: true };
+
+    // 확장자 연결이 깨진 PC에서는 설치된 한글(Hwp.exe)로 직접 연다.
+    const hwpExe = findHwpExe();
+    if (hwpExe) {
+      spawn(hwpExe, [filePath], { detached: true, stdio: 'ignore' }).unref();
+      return { ok: true, via: 'hwp' };
+    }
+    throw new ApiError(err || '변환 결과를 열 앱을 찾지 못했습니다. 한컴 한글이 설치돼 있는지 확인해 주세요.');
   });
+}
+
+function findHwpExe() {
+  const pf86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+  const pf = process.env.ProgramFiles || 'C:\\Program Files';
+  for (const root of [pf86, pf]) {
+    for (const rel of [
+      ['Hnc', 'Office 2024', 'HOffice130', 'Bin', 'Hwp.exe'],
+      ['HNC', 'Office 2024', 'HOffice130', 'Bin', 'Hwp.exe'],
+      ['Hnc', 'Office 2022', 'HOffice120', 'Bin', 'Hwp.exe'],
+      ['Hnc', 'Office 2020', 'HOffice110', 'Bin', 'Hwp.exe'],
+    ]) {
+      const candidate = path.join(root, ...rel);
+      if (fs.existsSync(candidate)) return candidate;
+    }
+  }
+  return null;
 }
