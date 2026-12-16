@@ -15,57 +15,75 @@ import { ApiError, defineApi } from '../api/registry.js';
 const prefsPath = path.join(os.homedir(), '.tiny-pdf-editor-neo', 'hwpx-convert.json');
 const here = path.dirname(fileURLToPath(import.meta.url));
 
+const OCR_MODEL_FILES = ['det.onnx', 'rec_korean.onnx', 'rec_korean.yml'];
+
+function modelsDirReady(dir) {
+  return OCR_MODEL_FILES.every((name) => fs.existsSync(path.join(dir, name)));
+}
+
 /**
  * 이미지·스캔 PDF HWPX 변환은 kordoc OCR(PP-OCRv5)이 필요하다.
- * 기본은 Hugging Face 에서 ~/.cache/kordoc 으로 받는데, 교육망·폐쇄망에서는 실패한다.
- * 엔진에 이미 같은 모델이 들어 있으므로 KORDOC_MODEL_CACHE 로 그 경로를 쓰게 한다.
+ * 기본은 Hugging Face → ~/.cache/kordoc 다운로드라 교육망·회사망에서 실패한다.
+ *
+ * 우선순위:
+ *  1) 설치본 resources/kordoc-models (빌드가 직접 넣음, 사용자 폴더 쓰기/정션 불필요)
+ *  2) 엔진 동결본 ocr/models
+ *  3) 개발 시 저장소 ocr/models
+ *
+ * KORDOC_MODEL_CACHE 는 `…/ppocr/det.onnx` 형태의 부모 경로여야 한다.
  */
 function ensureKordocModelCache() {
-  if (String(process.env.KORDOC_MODEL_CACHE || '').trim()) return process.env.KORDOC_MODEL_CACHE;
-
-  const bundledCandidates = [];
-  if (app.isPackaged && process.resourcesPath) {
-    bundledCandidates.push(path.join(process.resourcesPath, 'engine', '_internal', 'ocr', 'models'));
+  if (String(process.env.KORDOC_MODEL_CACHE || '').trim()) {
+    const existing = process.env.KORDOC_MODEL_CACHE;
+    if (modelsDirReady(path.join(existing, 'ppocr'))) return existing;
   }
-  bundledCandidates.push(
+
+  /** @type {string[]} */
+  const ppocrCandidates = [];
+  if (app.isPackaged && process.resourcesPath) {
+    ppocrCandidates.push(path.join(process.resourcesPath, 'kordoc-models', 'ppocr'));
+    ppocrCandidates.push(path.join(process.resourcesPath, 'engine', '_internal', 'ocr', 'models'));
+  }
+  ppocrCandidates.push(
     path.resolve(here, '../../.engine-build/dist/tiny-pdf-engine/_internal/ocr/models'),
+    path.resolve(here, '../../../ocr/models'),
   );
 
-  const bundledModels = bundledCandidates.find(
-    (dir) =>
-      fs.existsSync(path.join(dir, 'det.onnx')) &&
-      fs.existsSync(path.join(dir, 'rec_korean.onnx')) &&
-      fs.existsSync(path.join(dir, 'rec_korean.yml')),
-  );
-  if (!bundledModels) return null;
+  const bundledPpocr = ppocrCandidates.find((dir) => modelsDirReady(dir));
+  if (!bundledPpocr) {
+    console.warn('[hwpx] bundled OCR models not found; kordoc may try network download');
+    return null;
+  }
 
+  // resources/kordoc-models/ppocr 이면 그 부모를 그대로 쓴다 (정션·복사 없음).
+  if (path.basename(bundledPpocr) === 'ppocr') {
+    const cacheRoot = path.dirname(bundledPpocr);
+    process.env.KORDOC_MODEL_CACHE = cacheRoot;
+    return cacheRoot;
+  }
+
+  // 엔진 models/ 처럼 ppocr 가 아닌 폴더면 userData 아래에 ppocr 로 연결·복사한다.
   const cacheRoot = path.join(app.getPath('userData'), 'kordoc-model-cache');
   const ppocrLink = path.join(cacheRoot, 'ppocr');
   try {
     fs.mkdirSync(cacheRoot, { recursive: true });
-    let needLink = true;
-    try {
-      const st = fs.lstatSync(ppocrLink);
-      if (st.isDirectory()) {
-        // 이미 연결·폴더가 있고 모델이 보이면 재사용
-        if (fs.existsSync(path.join(ppocrLink, 'det.onnx'))) needLink = false;
-        else fs.rmSync(ppocrLink, { recursive: true, force: true });
-      } else {
-        fs.rmSync(ppocrLink, { recursive: true, force: true });
-      }
-    } catch {
-      /* missing */
-    }
-    if (needLink) {
+    if (!modelsDirReady(ppocrLink)) {
       try {
-        fs.symlinkSync(bundledModels, ppocrLink, 'junction');
+        if (fs.existsSync(ppocrLink)) fs.rmSync(ppocrLink, { recursive: true, force: true });
       } catch {
-        // 정션 실패 시 파일을 복사 (약 18MB, 한 번만)
+        /* ignore */
+      }
+      try {
+        fs.symlinkSync(bundledPpocr, ppocrLink, 'junction');
+      } catch {
         fs.mkdirSync(ppocrLink, { recursive: true });
-        for (const name of ['det.onnx', 'rec_korean.onnx', 'rec_korean.yml']) {
-          fs.copyFileSync(path.join(bundledModels, name), path.join(ppocrLink, name));
+        for (const name of OCR_MODEL_FILES) {
+          fs.copyFileSync(path.join(bundledPpocr, name), path.join(ppocrLink, name));
         }
       }
+    }
+    if (!modelsDirReady(ppocrLink)) {
+      throw new Error(`OCR 모델 준비 실패: ${ppocrLink}`);
     }
     process.env.KORDOC_MODEL_CACHE = cacheRoot;
     return cacheRoot;
@@ -78,12 +96,18 @@ function ensureKordocModelCache() {
 function friendlyHwpxError(err) {
   const message = err instanceof Error ? err.message : String(err || '');
   if (
-    /KORDOC_OFFLINE|모델 다운로드|huggingface\.co|ENOTFOUND|ECONN|ETIMEDOUT|network|네트워크|폐쇄망/i.test(
+    /KORDOC_OFFLINE|모델 다운로드|huggingface\.co|ENOTFOUND|ECONN|ETIMEDOUT|network|네트워크|폐쇄망|OCR 모델/i.test(
       message,
     )
   ) {
     return new ApiError(
-      '이미지·스캔본을 읽으려면 OCR 모델이 필요합니다. 인터넷이 막힌 환경에서는 앱에 포함된 모델을 쓰도록 설정했는데도 실패했습니다. 앱을 최신 버전으로 설치했는지 확인해 주세요.\n\n' +
+      '이미지·스캔본 HWPX 변환에 필요한 OCR 모델을 준비하지 못했습니다. v1.0.2.5 이상 설치본인지 확인해 주세요. (회사망에서는 인터넷 다운로드 없이 앱 내장 모델을 씁니다)\n\n' +
+        message,
+    );
+  }
+  if (/onnxruntime|dll|native|MODULE_NOT_FOUND|was compiled against/i.test(message)) {
+    return new ApiError(
+      'OCR 엔진(onnxruntime)을 불러오지 못했습니다. Visual C++ 재배포 패키지 설치 여부와 보안 프로그램의 DLL 차단을 확인해 주세요.\n\n' +
         message,
     );
   }
@@ -241,8 +265,16 @@ async function fileToMarkdown(source, opts = {}) {
     return { markdown: `# ${stem}\n\n${text}`, images: {} };
   }
 
-  ensureKordocModelCache();
-  const parseOpts = {};
+  const cache = ensureKordocModelCache();
+  if (!cache && isRasterImageExt(ext)) {
+    throw new ApiError(
+      '이미지 HWPX 변환용 OCR 모델이 앱에 없습니다. 최신 설치본(v1.0.2.5 이상)으로 다시 설치해 주세요.',
+    );
+  }
+  const parseOpts = {
+    // 손글씨 보조 모델 추가 다운로드를 막는다 (회사망·폐쇄망에서 실패 원인).
+    ocrRec: /** @type {const} */ ('printed'),
+  };
   if (opts.password) parseOpts.password = String(opts.password);
   let result;
   try {

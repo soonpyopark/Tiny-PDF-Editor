@@ -5,6 +5,9 @@ dist/
 .dev-userdata/
 release/
 
+# Staged at build time from ../ocr/models (do not commit ONNX weights)
+build/kordoc-models/
+
 # Runtime data (settings, members, backups) — never commit
 data/
 .env

@@ -30,6 +30,7 @@ import {
   packageElectron,
   projectRoot,
 } from './build-common.mjs';
+import { stageKordocModels as stageKordocModelsShared } from './stage-kordoc-models.mjs';
 
 const log = (message) => console.log(`[release] ${message}`);
 
@@ -176,6 +177,11 @@ function buildMsi(unpackedDir, stamp, arch) {
   return outPath;
 }
 
+function stageKordocModels() {
+  const dest = stageKordocModelsShared(projectRoot);
+  log(`staged ${path.relative(projectRoot, dest)}`);
+}
+
 async function main() {
   if (process.platform !== 'win32') {
     throw new Error('build:release must run on Windows. (macOS: npm run build:release:mac)');
@@ -189,6 +195,7 @@ async function main() {
   buildRenderer();
   // 사용자 PC 에 Python 이 없어도 되도록 엔진을 동결해 resources/engine 으로 싣는다.
   buildEngine();
+  stageKordocModels();
 
   const unpackedRoot = path.join(STAGING_DIR, 'release');
   packageElectron('win', arch, unpackedRoot);

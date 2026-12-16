@@ -29,6 +29,7 @@ import {
   packageElectron,
   projectRoot,
 } from './build-common.mjs';
+import { stageKordocModels } from './stage-kordoc-models.mjs';
 
 const log = (message) => console.log(`[release:mac] ${message}`);
 
@@ -48,6 +49,8 @@ function main() {
 
   ensureDir(RELEASE_DIR);
   buildRenderer();
+  // Windows 와 같이 HWPX OCR 모델을 resources/kordoc-models 에 실는다.
+  stageKordocModels(projectRoot);
 
   const unpackedRoot = path.join(STAGING_DIR, 'mac');
   packageElectron('mac', arch, unpackedRoot);
