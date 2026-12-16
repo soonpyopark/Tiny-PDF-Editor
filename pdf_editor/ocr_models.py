@@ -36,16 +36,23 @@ ALL_OCR_MODELS = (OCR_DET_MODEL, OCR_REC_MODEL, OCR_REC_DICT)
 def models_dir() -> Path:
     if getattr(sys, "frozen", False):
         meipass = getattr(sys, "_MEIPASS", None)
-        candidates = []
+        candidates: list[Path] = []
         if meipass:
             candidates.append(Path(meipass) / "ocr" / "models")
         exe_dir = Path(sys.executable).resolve().parent
+        # Electron 설치본: resources/engine 옆에 resources/kordoc-models/ppocr 가 있다.
+        resources_dir = exe_dir.parent
         candidates.extend(
             (
                 exe_dir / "ocr" / "models",
                 exe_dir / "_internal" / "ocr" / "models",
+                resources_dir / "kordoc-models" / "ppocr",
             )
         )
+        # 해시까지 맞는 폴더를 우선한다 (빈 ocr/models 디렉터리만 있는 경우 대비).
+        for folder in candidates:
+            if models_ready(folder):
+                return folder
         for folder in candidates:
             if folder.is_dir():
                 return folder
@@ -79,7 +86,7 @@ def require_ocr_models() -> Path:
     folder = models_dir()
     if not models_ready(folder):
         raise RuntimeError(
-            "OCR 모델이 없습니다. 배포본을 다시 설치하거나, "
+            "OCR 모델이 없습니다. 최신 배포본을 다시 설치하거나, "
             "개발 중이라면 ocr/models 에 공식 ONNX를 두세요."
         )
     return folder

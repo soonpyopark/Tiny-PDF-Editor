@@ -3,7 +3,8 @@
  * npm run publish:release -- --notes-file=<노트.md> --history-summary-file=<이력.md>
  *
  * 버전·빌드는 끝나 있어야 한다 (순서는 .cursor/rules/deploy.mdc):
- *   npm run version:bump → npm run build:release(:mac) → 커밋 → 이 스크립트
+ *   Windows「배포해줘」: version:bump → build:update_all(의존성·OCR 최신화 + build:release) → 커밋 → 이 스크립트
+ *   macOS「맥배포해줘」: git pull → build:update_all:mac(의존성·OCR 최신화 + build:release:mac) → 커밋 → 이 스크립트
  *
  * 하는 일:
  *   1. 점검: package.json 버전 = APP_VERSION, main 브랜치, 작업 트리 깨끗함, 이 플랫폼의 산출물 존재

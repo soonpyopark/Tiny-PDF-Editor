@@ -182,6 +182,24 @@ function stageKordocModels() {
   log(`staged ${path.relative(projectRoot, dest)}`);
 }
 
+/** 패키지 산출물에 PDF OCR·HWPX OCR 모델이 모두 들어갔는지 확인한다. */
+function verifyPackagedOcrModels(unpackedDir) {
+  const required = ['det.onnx', 'rec_korean.onnx', 'rec_korean.yml'];
+  const roots = [
+    path.join(unpackedDir, 'resources', 'engine', '_internal', 'ocr', 'models'),
+    path.join(unpackedDir, 'resources', 'kordoc-models', 'ppocr'),
+  ];
+  for (const root of roots) {
+    for (const name of required) {
+      const file = path.join(root, name);
+      if (!fs.existsSync(file) || fs.statSync(file).size < 1024) {
+        throw new Error(`패키지에 OCR 모델이 없습니다: ${path.relative(unpackedDir, file)}`);
+      }
+    }
+    log(`OCR OK ${path.relative(unpackedDir, root)}`);
+  }
+}
+
 async function main() {
   if (process.platform !== 'win32') {
     throw new Error('build:release must run on Windows. (macOS: npm run build:release:mac)');
@@ -201,6 +219,7 @@ async function main() {
   packageElectron('win', arch, unpackedRoot);
   const unpackedDir = findUnpacked(unpackedRoot, /^win(-arm64)?-unpacked$/);
   await stampWindowsExe(unpackedDir);
+  verifyPackagedOcrModels(unpackedDir);
 
   const zipPath = buildPortableZip(unpackedDir, stamp, arch);
   const msiPath = buildMsi(unpackedDir, stamp, arch);

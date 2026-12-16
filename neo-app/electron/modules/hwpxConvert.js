@@ -101,7 +101,7 @@ function friendlyHwpxError(err) {
     )
   ) {
     return new ApiError(
-      '이미지·스캔본 HWPX 변환에 필요한 OCR 모델을 준비하지 못했습니다. v1.0.2.5 이상 설치본인지 확인해 주세요. (회사망에서는 인터넷 다운로드 없이 앱 내장 모델을 씁니다)\n\n' +
+      '이미지·스캔본 HWPX 변환에 필요한 OCR 모델을 준비하지 못했습니다. 최신 설치본인지 확인해 주세요. (회사망에서는 인터넷 다운로드 없이 앱 내장 모델을 씁니다)\n\n' +
         message,
     );
   }
@@ -268,7 +268,7 @@ async function fileToMarkdown(source, opts = {}) {
   const cache = ensureKordocModelCache();
   if (!cache && isRasterImageExt(ext)) {
     throw new ApiError(
-      '이미지 HWPX 변환용 OCR 모델이 앱에 없습니다. 최신 설치본(v1.0.2.5 이상)으로 다시 설치해 주세요.',
+      '이미지 HWPX 변환용 OCR 모델이 앱에 없습니다. 최신 설치본으로 다시 설치해 주세요.',
     );
   }
   const parseOpts = {

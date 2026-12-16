@@ -1009,8 +1009,8 @@ def _handle(doc: PdfDocument, opened: bool, req: dict) -> tuple[bool, dict]:
 
         if not ocr_ready():
             raise ValueError(
-                "OCR 모델이 없습니다. 배포본을 다시 설치하거나, 개발 중이라면 "
-                "ocr/models 에 공식 ONNX 파일을 두세요."
+                "OCR 모델이 없습니다. 최신 배포본을 다시 설치하거나, "
+                "개발 중이라면 ocr/models 에 공식 ONNX 파일을 두세요."
             )
         indices = _indices(req)
         if not indices:

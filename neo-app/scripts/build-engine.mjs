@@ -60,12 +60,40 @@ function sourceHash(extra) {
   return hash.digest('hex');
 }
 
+const OCR_MODEL_FILES = ['det.onnx', 'rec_korean.onnx', 'rec_korean.yml'];
+
 function ensureOcrModels() {
   const models = path.join(ROOT, 'ocr', 'models');
-  const required = ['det.onnx', 'rec_korean.onnx', 'rec_korean.yml'];
-  if (required.every((file) => fs.existsSync(path.join(models, file)))) return;
+  if (OCR_MODEL_FILES.every((file) => fs.existsSync(path.join(models, file)))) return;
   log('OCR 모델이 없어 내려받습니다 (scripts/ensure-ocr-models.mjs)');
   run('node', [path.join(ROOT, 'scripts', 'ensure-ocr-models.mjs')]);
+}
+
+/**
+ * PyInstaller datas 에 ocr/models 를 넣어도 onedir 결과에 파일이 비는 경우가 있다.
+ * 동결 직후(및 캐시 히트 시) 모델 파일을 _internal/ocr/models 에 직접 복사·검증한다.
+ * @param {string} engineDir
+ */
+function installOcrModelsIntoEngine(engineDir) {
+  const srcDir = path.join(ROOT, 'ocr', 'models');
+  const destDir = path.join(engineDir, '_internal', 'ocr', 'models');
+  ensureOcrModels();
+  fs.mkdirSync(destDir, { recursive: true });
+  for (const name of OCR_MODEL_FILES) {
+    const src = path.join(srcDir, name);
+    if (!fs.existsSync(src)) {
+      throw new Error(`OCR 모델 원본이 없습니다: ${src}`);
+    }
+    fs.copyFileSync(src, path.join(destDir, name));
+  }
+  for (const name of OCR_MODEL_FILES) {
+    const dest = path.join(destDir, name);
+    const size = fs.statSync(dest).size;
+    if (size < 1024) {
+      throw new Error(`OCR 모델이 비정상적으로 작습니다: ${dest} (${size} bytes)`);
+    }
+  }
+  log(`OCR 모델 ${OCR_MODEL_FILES.length}개 → ${path.relative(NEO, destDir)}`);
 }
 
 function writeSpec() {
@@ -79,7 +107,7 @@ function writeSpec() {
       .map((name) => path.join(ROOT, 'pdf_editor', 'vendor', name))
       .filter((file) => fs.existsSync(file))
       .map((file) => [file, 'pdf_editor/vendor']),
-    ...['det.onnx', 'rec_korean.onnx', 'rec_korean.yml'].map((name) => [
+    ...OCR_MODEL_FILES.map((name) => [
       path.join(ROOT, 'ocr', 'models', name),
       'ocr/models',
     ]),
@@ -185,6 +213,7 @@ export function buildEngine({ force = false } = {}) {
     try {
       if (JSON.parse(fs.readFileSync(STAMP, 'utf8')).hash === hash) {
         log('최신 상태라 다시 만들지 않습니다 (--force 로 강제)');
+        installOcrModelsIntoEngine(ENGINE_DIR);
         return ENGINE_DIR;
       }
     } catch {
@@ -197,6 +226,7 @@ export function buildEngine({ force = false } = {}) {
   fs.rmSync(ENGINE_DIR, { recursive: true, force: true });
   run(python, ['-m', 'PyInstaller', '--noconfirm', '--clean', specPath, '--distpath', DIST, '--workpath', WORK]);
   if (!fs.existsSync(ENGINE_EXE)) throw new Error(`엔진 실행 파일이 만들어지지 않았습니다: ${ENGINE_EXE}`);
+  installOcrModelsIntoEngine(ENGINE_DIR);
   fs.writeFileSync(STAMP, JSON.stringify({ hash, builtAt: new Date().toISOString() }));
   log(`완료: ${ENGINE_EXE}`);
   return ENGINE_DIR;
