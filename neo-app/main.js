@@ -23,6 +23,11 @@ import { runtime } from './electron/runtime.js';
 import { getSettings } from './electron/settingsService.js';
 import { createSplashWindow, registerSplashIpc, toggleAboutSplash } from './electron/splash.js';
 import { createTrayController } from './electron/tray.js';
+import {
+  reclaimStaleInstanceLock,
+  startInstanceHeartbeat,
+  stopInstanceHeartbeat,
+} from './electron/instanceHeartbeat.js';
 import { hideTitleBarIcon } from './electron/windowIcon.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -150,9 +155,15 @@ const gotLock = printWatchMode ? true : app.requestSingleInstanceLock({ argv: pr
 if (printWatchMode) {
   app.whenReady().then(runPrintWatchMode).catch(() => app.exit(1));
 } else if (!gotLock) {
-  // 이미 실행 중인 앱이 second-instance 로 이 프로세스의 인자(열 파일 경로)를 받는다.
-  // 인쇄·파일 열기 때마다 뜨는 일이므로 대화상자 없이 조용히 끝낸다.
-  app.exit(0);
+  // 이미 실행 중이면 second-instance 로 인자를 넘기고 끝낸다.
+  // 주 프로세스가 멈춘 좀비면(회사 PC에서 아이콘 무반응) heartbeat 로 감지해 정리 후 다시 켠다.
+  void (async () => {
+    await new Promise((r) => setTimeout(r, 500));
+    if (reclaimStaleInstanceLock()) {
+      app.relaunch();
+    }
+    app.exit(0);
+  })();
 } else {
   app.on('second-instance', (_event, argv, workingDirectory, data) => {
     // 첨부 PDF 더블클릭: 임시 파일이 늦게 생길 수 있고, 메인 창을 먼저 올리면
@@ -161,6 +172,8 @@ if (printWatchMode) {
     void (async () => {
       const sourceArgs = Array.isArray(data?.argv) ? data.argv : argv;
       const paths = await resolveExternalPaths(sourceArgs, workingDirectory);
+      // 트레이/숨김/창 유실 상태에서도 아이콘 재클릭으로 화면이 돌아오게 한다.
+      ensureMainWindowVisible();
       if (paths.length) {
         deliverExternalPaths(paths);
         return;
@@ -183,7 +196,23 @@ function runPrintWatchMode() {
 }
 
 function focusMainWindow() {
+  ensureMainWindowVisible();
   focusWindow(mainWindow);
+}
+
+/** 숨김·파괴된 메인 창을 다시 보이게 한다 (아이콘 재실행 / 트레이 복귀). */
+function ensureMainWindowVisible() {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (!mainWindow.isVisible()) mainWindow.show();
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    try {
+      mainWindow.setOpacity(1);
+    } catch {
+      /* ignore */
+    }
+    return;
+  }
+  if (appUrlBase) createMainWindow(appUrlBase);
 }
 
 function focusWindow(win) {
@@ -249,6 +278,7 @@ function fatal(error) {
 /* -------------------------------------------------------------------------- */
 
 async function boot() {
+  startInstanceHeartbeat();
   splash = createSplashWindow({ iconPath: resolveIconPath() });
   fs.mkdirSync(storage.stateRoot, { recursive: true });
 
@@ -417,11 +447,9 @@ function createAppWindow(appUrl, { main, windowId, focusOnShow = false, openPath
     },
   });
 
-  // The title-bar icon can only be removed from a window that is already shown
-  // (Windows re-applies the icon on first show), so show it invisibly, drop the
-  // icon, then fade it in — no flash of the icon.
+  // 제목줄 아이콘 제거는 백그라운드에서 한다. 예전처럼 opacity 0 으로 기다리면
+  // 회사 PC 에서 PowerShell 이 느리거나 막힐 때 창이 안 보이는 「무반응」이 된다.
   win.once('ready-to-show', () => {
-    win.setOpacity(0);
     win.show();
     if (focusOnShow && !win.isDestroyed()) win.focus();
     if (main && splash) {
@@ -429,9 +457,7 @@ function createAppWindow(appUrl, { main, windowId, focusOnShow = false, openPath
       splash.closeWhenReady();
       splash = null;
     }
-    void hideTitleBarIcon(win).finally(() => {
-      if (!win.isDestroyed()) win.setOpacity(1);
-    });
+    void hideTitleBarIcon(win);
   });
   win.webContents.on('did-fail-load', (_event, code, description, url, isMainFrame) => {
     if (!isMainFrame) return;
@@ -789,6 +815,7 @@ app.on('before-quit', (event) => {
   if (quitCleanupStarted) return;
   quitCleanupStarted = true;
 
+  stopInstanceHeartbeat();
   trayController?.destroy();
   trayController = null;
   // 앱을 끈 직후에도 인쇄 PDF 가 열리도록 백그라운드 감시자가 살아 있게 한다.

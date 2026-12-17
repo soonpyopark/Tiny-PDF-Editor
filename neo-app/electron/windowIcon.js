@@ -14,7 +14,7 @@ import { spawn } from 'node:child_process';
  * @param {number} [timeoutMs]
  * @returns {Promise<void>} settles when done (never rejects)
  */
-export function hideTitleBarIcon(win, timeoutMs = 4000) {
+export function hideTitleBarIcon(win, timeoutMs = 1500) {
   if (process.platform !== 'win32') return Promise.resolve();
 
   return new Promise((resolve) => {
