@@ -250,7 +250,7 @@ function remapImagesForMerge(markdown, images, serial) {
 
 /**
  * @param {string} source
- * @param {{ password?: string }} [opts]
+ * @param {{ password?: string, pages?: number | number[] | string }} [opts]
  * @returns {Promise<{ markdown: string, images: Record<string, Uint8Array> }>}
  */
 async function fileToMarkdown(source, opts = {}) {
@@ -276,6 +276,8 @@ async function fileToMarkdown(source, opts = {}) {
     ocrRec: /** @type {const} */ ('printed'),
   };
   if (opts.password) parseOpts.password = String(opts.password);
+  // 「HWPX로 변환하기」와 동일하게 원본을 kordoc parse 하고, 선택 쪽만 넘긴다.
+  if (opts.pages != null && opts.pages !== '') parseOpts.pages = opts.pages;
   let result;
   try {
     result = await parse(source, parseOpts);
@@ -317,25 +319,111 @@ function preferEditableTextFromScan(markdown, images) {
 }
 
 /**
+ * OCR·PDF 파싱 결과에 섞인 탭(\\t)이 HWPX `<hp:t>` 에 들어가면
+ * 한글(Hwp.exe)이 파일 오픈 시 응답 없음(UI 멈춤)에 빠진다.
+ * 탭으로 칸이 나뉜 줄은 마크다운 표로 올리고, 남은 탭은 공백으로 바꾼다.
+ * @param {string} markdown
+ */
+function sanitizeMarkdownForHwpx(markdown) {
+  const lines = String(markdown || '').split(/\r?\n/);
+  const out = [];
+  for (let i = 0; i < lines.length; ) {
+    const line = lines[i];
+    if (line.includes('\t') && line.trim()) {
+      /** @type {string[][]} */
+      const rows = [];
+      while (i < lines.length) {
+        const cur = lines[i];
+        if (!cur.includes('\t')) break;
+        if (cur.trim()) {
+          rows.push(
+            cur
+              .split('\t')
+              .map((cell) => cell.trim())
+              .filter((_, idx, arr) => !(idx === arr.length - 1 && arr[idx] === '' && arr.length > 1)),
+          );
+        }
+        i += 1;
+        // 탭 줄 사이의 빈 줄은 표 블록 안으로 흡수
+        while (i < lines.length && !lines[i].trim()) i += 1;
+        if (i >= lines.length || !lines[i].includes('\t')) break;
+      }
+      const colCount = Math.max(1, ...rows.map((row) => row.length));
+      if (colCount >= 2 && rows.length >= 1) {
+        const norm = rows.map((row) => {
+          const next = row.slice(0, colCount);
+          while (next.length < colCount) next.push('');
+          return next.map((cell) => cell.replace(/\|/g, '\\|'));
+        });
+        out.push(`| ${norm[0].join(' | ')} |`);
+        out.push(`| ${norm[0].map(() => '---').join(' | ')} |`);
+        for (const row of norm.slice(1)) out.push(`| ${row.join(' | ')} |`);
+        out.push('');
+      } else {
+        for (const row of rows) out.push(row.join(' ').replace(/\t/g, ' '));
+      }
+      continue;
+    }
+    out.push(line.replace(/\t/g, ' '));
+    i += 1;
+  }
+  return out.join('\n');
+}
+
+/**
+ * 생성 HWPX 안의 탭도 제거(방어). 마크다운 단계에서 놓친 탭이 남아도 한글이 멈추지 않게 한다.
+ * @param {Buffer} hwpxBuffer
+ * @returns {Promise<Buffer>}
+ */
+async function stripTabsFromHwpxBuffer(hwpxBuffer) {
+  try {
+    const JSZip = (await import('jszip')).default;
+    const zip = await JSZip.loadAsync(hwpxBuffer);
+    let changed = false;
+    const tasks = [];
+    zip.forEach((relativePath, file) => {
+      if (file.dir) return;
+      if (!/(^|\/)Contents\/section\d+\.xml$/i.test(relativePath) && !/header\.xml$/i.test(relativePath)) {
+        return;
+      }
+      tasks.push(
+        file.async('string').then((text) => {
+          if (!text.includes('\t')) return;
+          changed = true;
+          zip.file(relativePath, text.replace(/\t/g, ' '));
+        }),
+      );
+    });
+    await Promise.all(tasks);
+    if (!changed) return hwpxBuffer;
+    return Buffer.from(await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }));
+  } catch {
+    return hwpxBuffer;
+  }
+}
+
+/**
  * @param {string} markdown
  * @param {Record<string, Uint8Array>} [images]
  * @returns {Promise<Buffer>}
  */
 async function markdownToHwpxBuffer(markdown, images = {}) {
+  const safe = sanitizeMarkdownForHwpx(markdown);
   const opts = Object.keys(images).length ? { images } : undefined;
-  const data = await markdownToHwpx(markdown, opts);
-  return Buffer.from(data);
+  const data = await markdownToHwpx(safe, opts);
+  return stripTabsFromHwpxBuffer(Buffer.from(data));
 }
 
 /**
  * @param {string} source
- * @param {{ password?: string }} [opts]
+ * @param {{ password?: string, pages?: number | number[] | string }} [opts]
  * @returns {Promise<Buffer>}
  */
 async function sourceToHwpxBuffer(source, opts = {}) {
   const ext = extOf(source);
   if (ext === '.hwpx') throw new ApiError('이미 HWPX 파일입니다.');
   if (ext === '.hwp') {
+    // HWP 서식 보존 변환은 쪽 단위 선택이 없다 — 전체 변환.
     const input = fs.readFileSync(source);
     const result = await convertToHwpx(input);
     const bytes = result?.data;
@@ -345,6 +433,45 @@ async function sourceToHwpxBuffer(source, opts = {}) {
   if (!SUPPORTED_EXT.has(ext)) throw new ApiError('변환할 수 없는 파일 형식입니다.');
   const { markdown, images } = await fileToMarkdown(source, opts);
   return markdownToHwpxBuffer(markdown, images);
+}
+
+/**
+ * 「HWPX로 변환하기」(convertOne)와 같은 kordoc 경로로 소스 → .hwpx 저장.
+ * @param {string} source
+ * @param {string} target
+ * @param {{ password?: string, pages?: number | number[] | string }} [opts]
+ */
+export async function writeHwpxFromSource(source, target, opts = {}) {
+  ensureKordocModelCache();
+  const buffer = await sourceToHwpxBuffer(source, opts);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(target, buffer);
+  return target;
+}
+
+/**
+ * 쪽 스크린샷(PNG 등)을 기능 > HWPX로 변환하기(이미지)와 동일하게 OCR → 편집 가능한 HWPX로 만든다.
+ * PDF 텍스트 파싱보다 제목·표 구조가 잘 살아난다.
+ * @param {string[]} imagePaths
+ * @param {string} target
+ */
+export async function writeHwpxFromPageImages(imagePaths, target) {
+  ensureKordocModelCache();
+  const paths = (Array.isArray(imagePaths) ? imagePaths : []).map(String).filter((p) => p && fs.existsSync(p));
+  if (!paths.length) throw new ApiError('변환할 쪽 이미지가 없습니다.');
+
+  const parts = [];
+  for (const imagePath of paths) {
+    const { markdown } = await fileToMarkdown(imagePath);
+    if (markdown) parts.push(markdown);
+  }
+  if (!parts.length) throw new ApiError('쪽 이미지에서 변환할 내용을 찾지 못했습니다.');
+
+  const joined = parts.join('\n\n---\n\n');
+  const buffer = await markdownToHwpxBuffer(joined, {});
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(target, buffer);
+  return target;
 }
 
 function resolveTarget(source, { besideSource, folder, overwrite }) {

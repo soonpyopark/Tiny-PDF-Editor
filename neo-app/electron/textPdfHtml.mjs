@@ -140,6 +140,75 @@ export function formatJsonText(text) {
 }
 
 /**
+ * 클립보드·붙여넣기용 텍스트 종류 추정.
+ * @param {string} text
+ * @returns {'html' | 'markdown' | 'json' | 'txt' | null}
+ */
+export function detectTextKind(text) {
+  const raw = String(text ?? '');
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  if (/^<!DOCTYPE\s+html/i.test(trimmed) || /^<html[\s>]/i.test(trimmed)) return 'html';
+  if (
+    /<\/?(?:html|head|body|div|span|p|table|tr|td|th|ul|ol|li|h[1-6]|br|img|a|section|article|pre|code|style|script)\b/i.test(
+      trimmed,
+    ) &&
+    /<[a-z][^>]*>/i.test(trimmed) &&
+    /<\/[a-z][^>]*>/i.test(trimmed)
+  ) {
+    return 'html';
+  }
+
+  if (
+    (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+    (trimmed.startsWith('[') && trimmed.endsWith(']'))
+  ) {
+    try {
+      JSON.parse(trimmed);
+      return 'json';
+    } catch {
+      /* fall through */
+    }
+  }
+
+  const mdSignals = [
+    /^#{1,6}\s+\S/m.test(raw),
+    /^```/m.test(raw),
+    /^\s*[-*+]\s+\S/m.test(raw),
+    /^\s*\d+\.\s+\S/m.test(raw),
+    /\*\*[^*]+\*\*/.test(raw),
+    /^>\s+\S/m.test(raw),
+    /\[[^\]]+\]\([^)]+\)/.test(raw),
+    /^\s*\|.+\|\s*$/m.test(raw) && /^\s*\|?\s*:?-{3,}:?\s*\|/m.test(raw),
+  ].filter(Boolean).length;
+  if (mdSignals >= 2) return 'markdown';
+  if (/^#{1,6}\s+\S/m.test(raw) && raw.includes('\n')) return 'markdown';
+  if (mdSignals >= 1 && raw.length >= 40) return 'markdown';
+
+  return 'txt';
+}
+
+/**
+ * @param {'html' | 'markdown' | 'json' | 'txt'} kind
+ * @param {string} text
+ * @param {string} [title]
+ */
+export function textContentToHtml(kind, text, title = 'clipboard') {
+  const safeTitle = String(title || 'clipboard');
+  if (kind === 'html') {
+    return htmlSourceToPrintableHtml(`${safeTitle}.html`, text, safeTitle);
+  }
+  if (kind === 'markdown') {
+    return buildStandaloneHtml(renderMarkdown(text), safeTitle);
+  }
+  if (kind === 'json') {
+    return buildStandaloneHtml(plainTextToBodyHtml(formatJsonText(text)), safeTitle);
+  }
+  return buildStandaloneHtml(plainTextToBodyHtml(text), safeTitle);
+}
+
+/**
  * @param {string} value
  */
 function escapeHtml(value) {
@@ -165,8 +234,33 @@ function renderInlineMarkdown(line) {
   return html;
 }
 
+/** @param {string} line */
+function isMarkdownTableRow(line) {
+  const trimmed = String(line ?? '').trim();
+  return trimmed.includes('|') && /\|/.test(trimmed.slice(1));
+}
+
+/** GFM 구분 행: `| --- | :---: | ---: |` */
+function isMarkdownTableSeparator(line) {
+  const trimmed = String(line ?? '').trim();
+  if (!trimmed.includes('|')) return false;
+  const cells = trimmed
+    .replace(/^\|/, '')
+    .replace(/\|$/, '')
+    .split('|');
+  return cells.length > 0 && cells.every((cell) => /^\s*:?-{3,}:?\s*$/.test(cell));
+}
+
+/** @param {string} line */
+function splitMarkdownTableCells(line) {
+  let trimmed = String(line ?? '').trim();
+  if (trimmed.startsWith('|')) trimmed = trimmed.slice(1);
+  if (trimmed.endsWith('|')) trimmed = trimmed.slice(0, -1);
+  return trimmed.split('|').map((cell) => cell.trim());
+}
+
 /**
- * CommonMark-style subset (ported from NAS4USB markdown.js).
+ * CommonMark-style subset (ported from NAS4USB markdown.js) + GFM tables.
  * @param {string} source
  */
 export function renderMarkdown(source) {
@@ -193,8 +287,8 @@ export function renderMarkdown(source) {
     listKind = null;
   };
 
-  for (const rawLine of lines) {
-    const line = rawLine ?? '';
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i] ?? '';
 
     if (line.startsWith('```')) {
       flushList();
@@ -215,6 +309,36 @@ export function renderMarkdown(source) {
 
     if (!line.trim()) {
       flushList();
+      continue;
+    }
+
+    // GFM 표: 헤더 행 + 구분 행(| --- |) + 본문 행들
+    if (isMarkdownTableRow(line) && isMarkdownTableSeparator(lines[i + 1] ?? '')) {
+      flushList();
+      const headerCells = splitMarkdownTableCells(line);
+      i += 2; // skip separator; i now at first body row (or past end)
+      /** @type {string[][]} */
+      const bodyRows = [];
+      while (i < lines.length && isMarkdownTableRow(lines[i] ?? '') && !isMarkdownTableSeparator(lines[i] ?? '')) {
+        bodyRows.push(splitMarkdownTableCells(lines[i] ?? ''));
+        i += 1;
+      }
+      i -= 1; // for-loop will advance
+      const thead = `<thead><tr>${headerCells
+        .map((cell) => `<th>${renderInlineMarkdown(cell)}</th>`)
+        .join('')}</tr></thead>`;
+      const tbody =
+        bodyRows.length > 0
+          ? `<tbody>${bodyRows
+              .map(
+                (row) =>
+                  `<tr>${headerCells
+                    .map((_, col) => `<td>${renderInlineMarkdown(row[col] ?? '')}</td>`)
+                    .join('')}</tr>`,
+              )
+              .join('')}</tbody>`
+          : '';
+      blocks.push(`<table>${thead}${tbody}</table>`);
       continue;
     }
 

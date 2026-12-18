@@ -167,6 +167,15 @@ function SelectionMenuBody({ hasSelection, busy, onPick, onCopy, onClear, onRemo
       >
         이 페이지 새 파일로 저장
       </button>
+      <button
+        type="button"
+        role="menuitem"
+        disabled={busy}
+        onClick={() => onPageAction?.('exportHwpx')}
+        className={pageActionBtnClass}
+      >
+        이 페이지 HWPX로 저장
+      </button>
       <span className="h-px w-full bg-slate-200" />
       <button
         type="button"

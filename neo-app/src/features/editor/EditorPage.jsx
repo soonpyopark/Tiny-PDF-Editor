@@ -1379,6 +1379,16 @@ export default function EditorPage({
     await insertPathsAt([...convertedPdfs, ...otherFiles], atIndex, { trackThumbnails: true });
   }
 
+  /** 선택한 쪽을 PDF/HWPX로 저장할 때 쓸 기본 파일명(확장자 제외). */
+  function pagesExportStem(indices) {
+    const raw = String(docRef.current?.name || 'pages').replace(/\.[^.]+$/i, '').trim() || 'pages';
+    const safe = raw.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_');
+    if (!indices.length) return safe;
+    if (indices.length === 1) return `${safe}-p${indices[0] + 1}`;
+    const sorted = [...indices].sort((a, b) => a - b);
+    return `${safe}-p${sorted[0] + 1}-${sorted[sorted.length - 1] + 1}`;
+  }
+
   async function handleThumbAction(action) {
     const indices = Array.isArray(action.indices) ? action.indices.map(Number) : [];
     const targetIndex = Number.isInteger(action.targetIndex) ? action.targetIndex : pageIndex + 1;
@@ -1449,6 +1459,14 @@ export default function EditorPage({
             await applyDocResult(result, targetIndex);
             return;
           }
+          if (action.preferText) {
+            const result = await api('pdf.insertClipboardText', {
+              index: targetIndex,
+              kind: action.textKind || undefined,
+            });
+            await applyDocResult(result, targetIndex);
+            return;
+          }
           const result = await api('pdf.pastePages', { index: targetIndex });
           await applyDocResult(result, targetIndex);
           await refreshClipboardCount();
@@ -1471,9 +1489,35 @@ export default function EditorPage({
         }
         case 'exportPdf': {
           if (!indices.length) return;
-          const result = await api('pdf.exportPagesPdf', { indices });
+          const result = await api('pdf.exportPagesPdf', {
+            indices,
+            defaultName: `${pagesExportStem(indices)}.pdf`,
+          });
           if (result.canceled) return;
           void dialog.alert({ title: '새 파일로 저장', body: `저장됨: ${result.path}` });
+          return;
+        }
+        case 'exportHwpx': {
+          if (!indices.length) return;
+          setBusy('HWPX로 변환하는 중…');
+          try {
+            const result = await api('pdf.exportPagesHwpx', {
+              indices,
+              // 기능 > HWPX로 변환하기와 같은 원본 파일을 넘긴다.
+              sourcePath: docRef.current?.path || undefined,
+              defaultName: `${pagesExportStem(indices)}.hwpx`,
+            });
+            if (result.canceled) return;
+            const openIt = await dialog.confirm({
+              title: 'HWPX로 저장',
+              body: `저장됨: ${result.path}\n\n한글에서 열까요?`,
+            });
+            if (openIt) {
+              await api('hwpx.openResult', { path: result.path });
+            }
+          } finally {
+            setBusy('');
+          }
           return;
         }
         case 'undo':
@@ -1637,10 +1681,24 @@ export default function EditorPage({
       }
       noteCopyKind('page');
       if (kind === 'paste') {
-        const result = await api('pdf.pastePages', { index: pageIndex + 1 });
-        await applyDocResult(result, pageIndex);
-        await refreshClipboardCount();
-        return;
+        try {
+          const result = await api('pdf.pastePages', { index: pageIndex + 1 });
+          await applyDocResult(result, pageIndex);
+          await refreshClipboardCount();
+          return;
+        } catch (err) {
+          // 복사한 쪽이 없으면 클립보드 텍스트(MD/JSON/HTML/TXT)를 쪽으로 넣는다.
+          const message = err instanceof Error ? err.message : String(err || '');
+          if (!/붙여넣을 페이지가 없습니다/.test(message)) throw err;
+          const clip = await api('pdf.clipboardTextAvailable').catch(() => null);
+          if (!clip?.available) throw err;
+          const result = await api('pdf.insertClipboardText', {
+            index: pageIndex + 1,
+            kind: clip.kind || undefined,
+          });
+          await applyDocResult(result, pageIndex);
+          return;
+        }
       }
       const indices = [pageIndex];
       if (kind === 'copy') {

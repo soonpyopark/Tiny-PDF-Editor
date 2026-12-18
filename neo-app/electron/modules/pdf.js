@@ -28,7 +28,9 @@ import {
 } from '../printService.js';
 import { existingRecentFileKey, removeRecentFile, uniqueRecentFiles } from '../recentFiles.mjs';
 import {
+  convertTextContentToPdf,
   convertTextFileToPdf,
+  detectTextKind,
   isHtmlPath,
   isTextPath,
 } from '../textPdfExport.mjs';
@@ -65,6 +67,13 @@ let engineCommand = null;
 const sessions = new Map();
 /** @type {{ pdf: string, count: number } | null} */
 let pageClipboard = null;
+/**
+ * 세션별 HWPX 변환용 원본 경로.
+ * 텍스트를 임시 PDF로 열어 forgetPath 한 뒤에도 「HWPX로 변환하기」와 같은 파일을
+ * kordoc에 넘기기 위해 연 파일 경로를 따로 기억한다.
+ * @type {Map<string, string>}
+ */
+const hwpxSourceBySession = new Map();
 
 const SLOW_OPS = new Set([
   'insert',
@@ -83,6 +92,33 @@ const SLOW_OPS = new Set([
 
 function ownerWindow() {
   return BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+}
+
+function setHwpxSourcePath(filePath) {
+  const key = currentWindowId();
+  const trimmed = String(filePath || '').trim();
+  if (!trimmed) {
+    hwpxSourceBySession.delete(key);
+    return;
+  }
+  hwpxSourceBySession.set(key, trimmed);
+}
+
+function clearHwpxSourcePath() {
+  hwpxSourceBySession.delete(currentWindowId());
+}
+
+/** HWPX 변환에 쓸 디스크 원본. 없거나 지워진 임시 파일이면 빈 문자열. */
+function resolveHwpxSourcePath(candidates = []) {
+  for (const raw of candidates) {
+    const candidate = String(raw || '').trim();
+    if (!candidate || !fs.existsSync(candidate)) continue;
+    const ext = path.extname(candidate).toLowerCase();
+    // convertOne 과 같이 HWPX 자체는 변환 소스로 쓰지 않는다.
+    if (ext === '.hwpx') continue;
+    return candidate;
+  }
+  return '';
 }
 
 function readRecent() {
@@ -480,6 +516,7 @@ function disposeSessionsWhere(match, reason) {
     if (!match(key)) continue;
     const session = sessions.get(key);
     sessions.delete(key);
+    hwpxSourceBySession.delete(key);
     if (!session) continue;
     failPending(session, new ApiError(reason));
     if (session.child && session.child.exitCode == null) session.child.kill();
@@ -525,6 +562,8 @@ async function openPath(filePath, password) {
       };
     }
     rememberRecent(filePath);
+    // 엔진이 forgetPath 로 path 를 비워도, HWPX 는 원본(md/pdf 등)을 convertOne 과 같이 읽는다.
+    setHwpxSourcePath(filePath);
     return { doc: opened.doc, path: filePath };
   } finally {
     if (tempPdf) {
@@ -635,6 +674,7 @@ export function register() {
   });
 
   defineApi('pdf.new', 'user', async () => {
+    clearHwpxSourcePath();
     const created = await engineOp({ op: 'new' });
     return { doc: created.doc };
   });
@@ -643,6 +683,7 @@ export function register() {
   defineApi('pdf.closeTab', 'user', async (_body, ctx) => {
     const key = String(ctx?.windowId || '');
     if (!key) return { closed: false };
+    hwpxSourceBySession.delete(key);
     disposeSessionsWhere((item) => item === key, '탭이 닫혀 PDF 엔진을 종료했습니다.');
     return { closed: true };
   });
@@ -668,7 +709,9 @@ export function register() {
     const picked = win ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options);
     if (picked.canceled || !picked.filePath) return { canceled: true };
     const saved = await engineOp({ op: 'save', path: picked.filePath });
-    rememberRecent(saved.path || picked.filePath);
+    const savedPath = saved.path || picked.filePath;
+    rememberRecent(savedPath);
+    setHwpxSourcePath(savedPath);
     return { canceled: false, doc: saved.doc, path: saved.path };
   });
 
@@ -677,7 +720,10 @@ export function register() {
       op: 'save',
       path: body?.path ? String(body.path) : null,
     });
-    if (saved.path) rememberRecent(saved.path);
+    if (saved.path) {
+      rememberRecent(saved.path);
+      setHwpxSourcePath(saved.path);
+    }
     return { doc: saved.doc, path: saved.path };
   });
 
@@ -753,6 +799,7 @@ export function register() {
   });
 
   defineApi('pdf.close', 'user', async () => {
+    clearHwpxSourcePath();
     const closed = await engineOp({ op: 'close' });
     return { doc: closed.doc };
   });
@@ -1010,6 +1057,74 @@ export function register() {
     return { canceled: false, path: outPath };
   });
 
+  /**
+   * 선택한 쪽을 HWPX로 저장.
+   * - md/txt/html/json 원본이 있으면 기능>변환하기와 같이 그 파일을 직접 변환.
+   * - PDF·붙여넣기 등은 쪽을 PNG로 렌더한 뒤 이미지 HWPX 변환(OCR) — 제목·표가 사는 경로.
+   */
+  defineApi('pdf.exportPagesHwpx', 'user', async (body) => {
+    const indices = Array.isArray(body?.indices) ? body.indices.map(Number) : [];
+    if (!indices.length) throw new ApiError('저장할 페이지가 없습니다.');
+
+    let outPath = body?.path ? String(body.path) : '';
+    if (!outPath) {
+      const win = ownerWindow();
+      const options = {
+        title: 'HWPX로 저장',
+        filters: [{ name: '한글 HWPX', extensions: ['hwpx'] }],
+        defaultPath: String(body?.defaultName || 'pages.hwpx'),
+      };
+      const picked = win ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options);
+      if (picked.canceled || !picked.filePath) return { canceled: true };
+      outPath = picked.filePath;
+    }
+    if (!outPath.toLowerCase().endsWith('.hwpx')) outPath += '.hwpx';
+
+    const info = await engineOp({ op: 'info' });
+    const doc = info?.doc || {};
+    const sessionSource = hwpxSourceBySession.get(currentWindowId()) || '';
+    const source = resolveHwpxSourcePath([body?.sourcePath, sessionSource, doc.path]);
+    const sourceExt = source ? path.extname(source).toLowerCase() : '';
+    const textLike = ['.md', '.markdown', '.txt', '.json', '.html', '.htm'].includes(sourceExt);
+    const imageLike = ['.png', '.jpg', '.jpeg', '.bmp', '.gif', '.tif', '.tiff', '.webp'].includes(sourceExt);
+
+    const { writeHwpxFromSource, writeHwpxFromPageImages } = await import('./hwpxConvert.js');
+
+    // 텍스트·마크다운 원본: 기능>변환하기와 동일하게 파일 직접 변환(문법·표 그대로).
+    if (source && textLike) {
+      await writeHwpxFromSource(source, outPath);
+      return { canceled: false, path: outPath };
+    }
+    // 단일 이미지 원본이고 한 쪽만이면 그 파일을 그대로 변환.
+    if (source && imageLike && indices.length === 1) {
+      await writeHwpxFromSource(source, outPath);
+      return { canceled: false, path: outPath };
+    }
+
+    // PDF·여러 쪽·붙여넣기: 쪽 스크린샷 → 이미지 OCR 변환(기능에서 PNG 넣을 때와 동일).
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tiny-neo-hwpx-pages-'));
+    try {
+      const saved = await engineOp({
+        op: 'exportPagesImages',
+        indices,
+        dir: tempDir,
+        dpi: 200,
+        format: 'png',
+        includeAnnotations: true,
+      });
+      const files = Array.isArray(saved.files) ? saved.files.map(String).filter(Boolean) : [];
+      if (!files.length) throw new ApiError('쪽 이미지를 만들지 못했습니다.');
+      await writeHwpxFromPageImages(files, outPath);
+    } finally {
+      try {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      } catch {
+        /* ignore */
+      }
+    }
+    return { canceled: false, path: outPath };
+  });
+
   defineApi('pdf.exportPagesImages', 'user', async (body) => {
     const indices = Array.isArray(body?.indices) ? body.indices.map(Number) : [];
     const folder = await pickImageFolder();
@@ -1249,6 +1364,84 @@ export function register() {
     return null;
   }
 
+  /**
+   * Electron 45+: readHTML 제거 → clipboard.read() 의 text/plain·text/html.
+   * @returns {Promise<{ text: string, html: string }>}
+   */
+  async function readClipboardTextAndHtml() {
+    let text = '';
+    let html = '';
+    try {
+      text = String((await clipboard.readText()) || '');
+    } catch {
+      text = '';
+    }
+    try {
+      const items = await clipboard.read();
+      for (const item of items) {
+        if (!text && item.types.includes('text/plain')) {
+          const blob = await item.getType('text/plain');
+          text = String((await blob.text()) || '');
+        }
+        if (!html && item.types.includes('text/html')) {
+          const blob = await item.getType('text/html');
+          html = String((await blob.text()) || '');
+        }
+        if (text && html) break;
+      }
+    } catch {
+      /* ignore */
+    }
+    return { text, html };
+  }
+
+  /**
+   * 클립보드 텍스트를 붙여넣기용 종류와 함께 고른다.
+   * @returns {Promise<{ text: string, kind: 'html' | 'markdown' | 'json' | 'txt' } | null>}
+   */
+  async function readClipboardTextPayload() {
+    const { text, html } = await readClipboardTextAndHtml();
+    let payload = text.trim() ? text : '';
+    let kind = payload ? detectTextKind(payload) : null;
+    if ((!kind || kind === 'txt') && html.trim()) {
+      const looksStructured =
+        /<!DOCTYPE\s+html/i.test(html) ||
+        /<(?:div|table|h[1-6]|ul|ol|p|section|article|pre|code|span)\b/i.test(html);
+      const plainWrapped =
+        Boolean(text.trim()) &&
+        html.includes('<!--StartFragment-->') &&
+        !/<(?:table|h[1-6]|ul|ol|pre|code)\b/i.test(html);
+      if (looksStructured && !plainWrapped) {
+        // 구조적 HTML 이거나, plain text 가 비어 HTML만 있을 때
+        if (!text.trim() || kind === 'txt') {
+          payload = html;
+          kind = 'html';
+        }
+      } else if (!payload && html.trim()) {
+        // HTML 래퍼만 있어도 Fragment 안 글을 텍스트로 쓴다 (Gemini 등).
+        const fragment =
+          html.match(/<!--StartFragment-->([\s\S]*?)<!--EndFragment-->/i)?.[1] || html;
+        const rough = fragment
+          .replace(/<br\s*\/?>/gi, '\n')
+          .replace(/<\/(?:p|div|li|h[1-6]|tr)>/gi, '\n')
+          .replace(/<[^>]+>/g, '')
+          .replace(/&nbsp;/gi, ' ')
+          .replace(/&lt;/gi, '<')
+          .replace(/&gt;/gi, '>')
+          .replace(/&amp;/gi, '&')
+          .replace(/&quot;/gi, '"')
+          .replace(/\n{3,}/g, '\n\n')
+          .trim();
+        if (rough) {
+          payload = rough;
+          kind = detectTextKind(rough) || 'txt';
+        }
+      }
+    }
+    if (!kind || !String(payload || '').trim()) return null;
+    return { text: payload, kind };
+  }
+
   /** @param {string} mime */
   function imageExtForMime(mime) {
     const map = {
@@ -1288,6 +1481,16 @@ export function register() {
     if (!clip?.buffer?.length) return { available: false, fingerprint: null };
     const fingerprint = createHash('sha1').update(clip.buffer).digest('hex');
     return { available: true, fingerprint };
+  });
+
+  /**
+   * OS 클립보드 텍스트 여부·문법(html/markdown/json/txt).
+   * HTML 전용 클립보드만 있는 경우(브라우저·Gemini 등)도 인식한다.
+   */
+  defineApi('pdf.clipboardTextAvailable', 'user', async () => {
+    const payload = await readClipboardTextPayload();
+    if (!payload) return { available: false, kind: null };
+    return { available: true, kind: payload.kind };
   });
 
   /** 여러 PNG 를 세로로 이어 붙여 OS 클립보드용 한 장으로 만든다. */
@@ -1399,6 +1602,44 @@ export function register() {
         passwords: {},
       });
       return { doc: result.doc, added: result.added, stopped: Boolean(result.stopped) };
+    } finally {
+      try {
+        fs.unlinkSync(tempPath);
+      } catch {
+        /* ignore */
+      }
+    }
+  });
+
+  /**
+   * 썸네일 "여기에 붙여넣기": 클립보드 텍스트(MD/JSON/HTML/TXT)를 PDF 쪽으로 변환해 삽입한다.
+   */
+  defineApi('pdf.insertClipboardText', 'user', async (body) => {
+    const clip = await readClipboardTextPayload();
+    if (!clip) throw new ApiError('클립보드에 붙여넣을 텍스트가 없습니다.');
+    let { text: payload, kind } = clip;
+    if (body?.kind === 'html' || body?.kind === 'markdown' || body?.kind === 'json' || body?.kind === 'txt') {
+      kind = body.kind;
+    }
+    const tempPath = path.join(os.tmpdir(), `tiny-neo-clip-text-${Date.now()}.pdf`);
+    try {
+      await convertTextContentToPdf(payload, kind, tempPath, 'clipboard');
+      const index = Number.isInteger(body?.index) ? Number(body.index) : undefined;
+      const result = await engineOp({
+        op: 'insert',
+        paths: [tempPath],
+        index,
+        passwords: {},
+      });
+      // 임시 PDF 경로가 source_path 로 남는 것을 막는다(삭제 후 깨진 경로 → 잘못된 HWPX 폴백).
+      const detached = await engineOp({ op: 'detachSource' });
+      clearHwpxSourcePath();
+      return {
+        doc: detached.doc || result.doc,
+        added: result.added,
+        stopped: Boolean(result.stopped),
+        kind,
+      };
     } finally {
       try {
         fs.unlinkSync(tempPath);

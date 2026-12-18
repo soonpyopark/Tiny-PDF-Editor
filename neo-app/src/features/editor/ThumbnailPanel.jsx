@@ -48,7 +48,7 @@ function ocrLabel(indices) {
  *   clipboardCount?: number,
  *   pageClipImageFp?: string | null,
  *   onSelectPage: (index: number) => void,
- *   onAction: (action: { type: string, indices?: number[], targetIndex?: number, degrees?: number, paths?: string[], preferImage?: boolean }) => void,
+ *   onAction: (action: { type: string, indices?: number[], targetIndex?: number, degrees?: number, paths?: string[], preferImage?: boolean, preferText?: boolean, textKind?: string | null }) => void,
  * }} props
  */
 export default function ThumbnailPanel({
@@ -68,6 +68,9 @@ export default function ThumbnailPanel({
   const [menu, setMenu] = useState(/** @type {null | { x: number, y: number, insertIndex: number, indices: number[] }} */ (null));
   const [clipboardHasImage, setClipboardHasImage] = useState(false);
   const [clipboardImageFp, setClipboardImageFp] = useState(/** @type {string | null} */ (null));
+  const [clipboardTextKind, setClipboardTextKind] = useState(
+    /** @type {null | 'html' | 'markdown' | 'json' | 'txt'} */ (null),
+  );
   const [dragOverIndex, setDragOverIndex] = useState(/** @type {number | null} */ (null));
   const anchorRef = useRef(0);
   const listRef = useRef(null);
@@ -185,23 +188,35 @@ export default function ThumbnailPanel({
     else selectOnly(index);
   }
 
-  function probeClipboardImage() {
-    setClipboardHasImage(false);
-    setClipboardImageFp(null);
-    void api('pdf.clipboardImageAvailable')
-      .then((result) => {
-        setClipboardHasImage(Boolean(result?.available));
-        setClipboardImageFp(result?.fingerprint || null);
-      })
-      .catch(() => {
-        setClipboardHasImage(false);
-        setClipboardImageFp(null);
-      });
+  function probeClipboard() {
+    // 메뉴를 연 직후 상태를 비우지 않는다 — Electron 45 클립보드 조회가 끝날 때까지
+    // 「붙여넣기」가 잠깐 비활성으로 깜빡이지 않게 한다.
+    void Promise.all([
+      api('pdf.clipboardImageAvailable').catch(() => null),
+      api('pdf.clipboardTextAvailable').catch(() => null),
+    ]).then(([image, text]) => {
+      setClipboardHasImage(Boolean(image?.available));
+      setClipboardImageFp(image?.fingerprint || null);
+      setClipboardTextKind(text?.available && text?.kind ? text.kind : null);
+    });
   }
 
   // 쪽 복사 이후에 클립보드 이미지가 바뀐 경우에만 이미지를 우선한다.
   const preferClipboardImage =
     clipboardHasImage && (clipboardCount <= 0 || clipboardImageFp !== pageClipImageFp);
+  const preferClipboardText =
+    Boolean(clipboardTextKind) && clipboardCount <= 0 && !preferClipboardImage;
+
+  const textPasteLabel =
+    clipboardTextKind === 'markdown'
+      ? 'Markdown'
+      : clipboardTextKind === 'json'
+        ? 'JSON'
+        : clipboardTextKind === 'html'
+          ? 'HTML'
+          : clipboardTextKind === 'txt'
+            ? '텍스트'
+            : '';
 
   function openMenu(event, index) {
     event.preventDefault();
@@ -217,7 +232,7 @@ export default function ThumbnailPanel({
       insertIndex: index,
       indices,
     });
-    probeClipboardImage();
+    probeClipboard();
   }
 
   function openEmptyMenu(event) {
@@ -228,7 +243,7 @@ export default function ThumbnailPanel({
       insertIndex: pageCount,
       indices: sortedSelected,
     });
-    probeClipboardImage();
+    probeClipboard();
   }
 
   function run(type, extra = {}) {
@@ -649,6 +664,9 @@ export default function ThumbnailPanel({
           <MenuItem disabled={!menuIndices.length} onClick={() => run('exportPdf', { indices: menuIndices })}>
             {selectionActionLabel('새 파일로 저장', menuIndices, '를 ')}
           </MenuItem>
+          <MenuItem disabled={!menuIndices.length} onClick={() => run('exportHwpx', { indices: menuIndices })}>
+            {selectionActionLabel('HWPX로 저장', menuIndices, '를 ')}
+          </MenuItem>
           <div className="my-1 h-px bg-[#e8e8e8]" />
           <MenuItem disabled={!menuIndices.length} onClick={() => run('delete', { indices: menuIndices })}>
             {selectionActionLabel('삭제', menuIndices)}
@@ -662,11 +680,13 @@ export default function ThumbnailPanel({
           <div className="my-1 h-px bg-[#e8e8e8]" />
           <div className="px-3 py-1.5 text-[11px] text-slate-500">이 위치에 삽입 (페이지 {insertAt} 앞)</div>
           <MenuItem
-            disabled={clipboardCount <= 0 && !clipboardHasImage}
+            disabled={clipboardCount <= 0 && !clipboardHasImage && !clipboardTextKind}
             onClick={() =>
               run('paste', {
                 targetIndex: menu.insertIndex,
                 preferImage: preferClipboardImage,
+                preferText: preferClipboardText,
+                textKind: preferClipboardText ? clipboardTextKind : null,
               })
             }
           >
@@ -674,7 +694,9 @@ export default function ThumbnailPanel({
               ? `여기에 이미지 붙여넣기 (페이지 ${insertAt} 앞)`
               : clipboardCount > 0
                 ? `여기에 ${clipboardCount}페이지 붙여넣기 (페이지 ${insertAt} 앞)`
-                : `여기에 붙여넣기 (페이지 ${insertAt} 앞)`}
+                : preferClipboardText
+                  ? `여기에 ${textPasteLabel} 붙여넣기 (페이지 ${insertAt} 앞)`
+                  : `여기에 붙여넣기 (페이지 ${insertAt} 앞)`}
           </MenuItem>
           <MenuItem onClick={() => run('insertBlank', { targetIndex: menu.insertIndex })}>
             {`빈 페이지 삽입 (페이지 ${insertAt} 앞)`}

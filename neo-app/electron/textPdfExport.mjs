@@ -6,16 +6,20 @@ import os from 'node:os';
 import path from 'node:path';
 import { BrowserWindow } from 'electron';
 import {
+  detectTextKind,
   isHtmlPath,
   isTextPath,
+  textContentToHtml,
   textFileToHtml,
 } from './textPdfHtml.mjs';
 
 export {
   buildStandaloneHtml,
+  detectTextKind,
   isHtmlPath,
   isTextPath,
   renderMarkdown,
+  textContentToHtml,
   textFileToHtml,
 } from './textPdfHtml.mjs';
 
@@ -158,6 +162,30 @@ export async function convertTextFileToPdf(sourcePath, outputPath) {
     pageSize: 'A4',
     // HTML 원본은 @page / 자체 여백을 존중하고, TXT·MD 는 12mm 여백.
     marginMm: isHtmlPath(source) ? 0 : 12,
+    preferCssPageSize: true,
+  });
+  const out = path.resolve(String(outputPath || ''));
+  await fs.mkdir(path.dirname(out), { recursive: true });
+  await fs.writeFile(out, pdf);
+  return out;
+}
+
+/**
+ * 클립보드 등 확장자 없는 텍스트를 PDF로 저장한다.
+ * @param {string} text
+ * @param {'html' | 'markdown' | 'json' | 'txt'} kind
+ * @param {string} outputPath
+ * @param {string} [title]
+ * @returns {Promise<string>}
+ */
+export async function convertTextContentToPdf(text, kind, outputPath, title = 'clipboard') {
+  const resolvedKind = kind || detectTextKind(text) || 'txt';
+  const html = textContentToHtml(resolvedKind, text, title);
+  const pdf = await convertHtmlToPdfBuffer({
+    html,
+    fileName: String(title || 'clipboard'),
+    pageSize: 'A4',
+    marginMm: resolvedKind === 'html' ? 0 : 12,
     preferCssPageSize: true,
   });
   const out = path.resolve(String(outputPath || ''));
