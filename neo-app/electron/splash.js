@@ -127,11 +127,13 @@ function buildWindow({ iconPath, about }) {
   });
 
   void win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(buildHtml(iconPath))}`);
-  win.once('ready-to-show', () => {
-    if (win.isDestroyed()) return;
+  const reveal = () => {
+    if (win.isDestroyed() || win.isVisible()) return;
     win.show();
     if (about) win.focus();
-  });
+  };
+  win.once('ready-to-show', reveal);
+  setTimeout(reveal, 2500);
   return win;
 }
 

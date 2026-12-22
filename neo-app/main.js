@@ -24,10 +24,12 @@ import { getSettings } from './electron/settingsService.js';
 import { createSplashWindow, registerSplashIpc, toggleAboutSplash } from './electron/splash.js';
 import { createTrayController } from './electron/tray.js';
 import {
+  peerHeartbeatFresh,
   reclaimStaleInstanceLock,
   startInstanceHeartbeat,
   stopInstanceHeartbeat,
 } from './electron/instanceHeartbeat.js';
+import { startupLog } from './electron/startupLog.js';
 import { hideTitleBarIcon } from './electron/windowIcon.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -150,17 +152,45 @@ let appUrlBase = '';
  */
 const printWatchMode = process.argv.includes(WATCH_FLAG);
 
+startupLog(
+  `start packaged=${app.isPackaged} watch=${printWatchMode} argv=${process.argv.slice(1).join(' ')}`,
+);
+
 // Electron can reorder/append its own argv in second-instance; carry the original arguments too.
 const gotLock = printWatchMode ? true : app.requestSingleInstanceLock({ argv: process.argv });
+startupLog(`single-instance lock=${gotLock}`);
 if (printWatchMode) {
-  app.whenReady().then(runPrintWatchMode).catch(() => app.exit(1));
+  app.whenReady().then(runPrintWatchMode).catch((err) => {
+    startupLog(`print-watch failed: ${err instanceof Error ? err.message : err}`);
+    app.exit(1);
+  });
 } else if (!gotLock) {
   // 이미 실행 중이면 second-instance 로 인자를 넘기고 끝낸다.
   // 주 프로세스가 멈춘 좀비면(회사 PC에서 아이콘 무반응) heartbeat 로 감지해 정리 후 다시 켠다.
+  // 회사 PC 는 백신 검사로 whenReady 전 기동이 수 초 걸릴 수 있어, 예전 500ms 대기는 부족했다.
   void (async () => {
-    await new Promise((r) => setTimeout(r, 500));
-    if (reclaimStaleInstanceLock()) {
-      app.relaunch();
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline) {
+      if (peerHeartbeatFresh()) {
+        startupLog('second-instance: peer heartbeat fresh, exit');
+        app.exit(0);
+        return;
+      }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    const stale = reclaimStaleInstanceLock({ missingHeartbeatMeansStale: true });
+    startupLog(`second-instance: peer not healthy, reclaim=${stale}`);
+    if (stale) app.relaunch();
+    else {
+      try {
+        await app.whenReady();
+        dialog.showErrorBox(
+          `${APP_NAME} 시작`,
+          '이미 실행 중인 것으로 보이지만 창을 앞으로 가져오지 못했습니다.\n작업 관리자에서 Tiny PDF Editor 를 종료한 뒤 다시 실행해 주세요.',
+        );
+      } catch {
+        /* ignore */
+      }
     }
     app.exit(0);
   })();
@@ -266,6 +296,7 @@ function flushOpenPaths() {
 /** @param {unknown} error */
 function fatal(error) {
   const message = error instanceof Error ? error.message : String(error);
+  startupLog(`fatal: ${message}`);
   console.error('[fatal]', error);
   splash?.close();
   splash = null;
@@ -278,6 +309,7 @@ function fatal(error) {
 /* -------------------------------------------------------------------------- */
 
 async function boot() {
+  startupLog('boot begin');
   startInstanceHeartbeat();
   splash = createSplashWindow({ iconPath: resolveIconPath() });
   fs.mkdirSync(storage.stateRoot, { recursive: true });
@@ -333,6 +365,7 @@ async function boot() {
   const startupPaths = await resolveExternalPaths(process.argv);
   pendingOpenPaths.unshift(...startupPaths.slice(1));
   createMainWindow(info.appUrl, startupPaths[0] ?? '');
+  startupLog(`boot window url=${info.appUrl}`);
   if (startupPaths.length) console.log('[open] startup paths:', startupPaths.join(' | '));
   trayController = createTrayController({
     resolveIconPath,
@@ -449,7 +482,8 @@ function createAppWindow(appUrl, { main, windowId, focusOnShow = false, openPath
 
   // 제목줄 아이콘 제거는 백그라운드에서 한다. 예전처럼 opacity 0 으로 기다리면
   // 회사 PC 에서 PowerShell 이 느리거나 막힐 때 창이 안 보이는 「무반응」이 된다.
-  win.once('ready-to-show', () => {
+  const reveal = () => {
+    if (win.isDestroyed() || win.isVisible()) return;
     win.show();
     if (focusOnShow && !win.isDestroyed()) win.focus();
     if (main && splash) {
@@ -458,7 +492,10 @@ function createAppWindow(appUrl, { main, windowId, focusOnShow = false, openPath
       splash = null;
     }
     void hideTitleBarIcon(win);
-  });
+  };
+  win.once('ready-to-show', reveal);
+  // 회사 PC 에서 렌더러 첫 페인트가 늦거나 ready-to-show 가 안 오면 창이 숨은 채로 남는다.
+  setTimeout(reveal, 4000);
   win.webContents.on('did-fail-load', (_event, code, description, url, isMainFrame) => {
     if (!isMainFrame) return;
     console.error(`[window] load failed: ${description} (${code}) ${url}`);

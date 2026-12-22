@@ -1,7 +1,7 @@
 {
   "name": "tiny-pdf-editor-neo-app",
   "productName": "Tiny PDF Editor - NEO",
-  "version": "1.0.2-8",
+  "version": "1.0.2-9",
   "description": "Tiny PDF Editor NEO: Electron + React UI over a bundled Python PDF engine, with a virtual PDF printer.",
   "main": "main.js",
   "type": "module",
@@ -35,7 +35,7 @@
   "license": "AGPL-3.0-or-later",
   "devDependencies": {
     "@tailwindcss/postcss": "^4.3.5",
-    "@vitejs/plugin-react": "^6.3.1",
+    "@vitejs/plugin-react": "^6.4.0",
     "electron": "^45.8.2",
     "electron-builder": "^26.18.0",
     "png-to-ico": "^3.0.2",
@@ -43,11 +43,11 @@
     "rcedit": "^5.0.2",
     "sharp": "^0.35.6",
     "tailwindcss": "^4.3.5",
-    "vite": "^8.4.4"
+    "vite": "^8.4.5"
   },
   "dependencies": {
     "jszip": "^3.10.2",
-    "kordoc": "^4.25.102",
+    "kordoc": "^4.26.4",
     "node-forge": "^1.4.5",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"

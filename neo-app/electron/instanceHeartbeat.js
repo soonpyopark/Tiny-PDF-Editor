@@ -91,15 +91,23 @@ export function stopInstanceHeartbeat() {
   }
 }
 
+/** 주 인스턴스가 살아 있고 heartbeat 가 신선한지. */
+export function peerHeartbeatFresh() {
+  const beat = readHeartbeat();
+  if (!beat) return false;
+  return pidAlive(beat.pid) && Date.now() - beat.at <= STALE_MS;
+}
+
 /**
  * 락을 못 얻었을 때: 주 프로세스가 살아 있고 heartbeat 가 신선하면 false,
  * 좀비/유령이면 정리하고 true(재실행 권장).
+ * heartbeat 가 없으면(기동 전이거나 유령 락) 호출측이 충분히 기다린 뒤 true 를 받는다.
+ * @param {{ missingHeartbeatMeansStale?: boolean }} [opts]
  */
-export function reclaimStaleInstanceLock() {
+export function reclaimStaleInstanceLock(opts = {}) {
   const beat = readHeartbeat();
   if (!beat) {
-    // heartbeat 파일이 없으면 Electron 락만 남은 유령일 수 있어, 강제 재시도는 하지 않는다.
-    return false;
+    return Boolean(opts.missingHeartbeatMeansStale);
   }
   const age = Date.now() - beat.at;
   const alive = pidAlive(beat.pid);
