@@ -319,23 +319,11 @@ export function createServerManager({ isDev, projectRoot, distDir, env, runtimeP
   }
 
   function info() {
-    const settings = getSettings();
-    const configured = resolveConfig();
-    const scheme = 'http';
     return {
       running,
       port: current.port,
       hostname: current.hostname,
-      mode: 'local',
-      httpsEnabled: false,
-      scheme,
-      urls: [`${scheme}://${LOCAL_HOST}:${current.port}`],
-      addresses: [],
-      appUrl: `${scheme}://${LOCAL_HOST}:${current.port}`,
-      configuredPort: configured.port,
-      configuredMode: 'local',
-      storedPort: settings.webServerPort,
-      storedMode: 'local',
+      appUrl: `http://${LOCAL_HOST}:${current.port}`,
       isDev,
     };
   }

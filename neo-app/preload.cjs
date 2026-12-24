@@ -2,13 +2,11 @@ const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 /**
  * Native bridge for the Electron window. Everything else goes over the HTTP
- * API (src/lib/apiClient.js), so the same UI also works in a LAN browser, where
- * `window.frame` is simply undefined.
+ * API (src/lib/apiClient.js).
  */
 contextBridge.exposeInMainWorld('frame', {
-  isElectron: true,  getInfo: () => ipcRenderer.invoke('frame:getInfo'),
+  isElectron: true,
   openExternal: (url) => ipcRenderer.invoke('frame:openExternal', url),
-  openStateFolder: (sub) => ipcRenderer.invoke('frame:openStateFolder', sub),
   quit: () => ipcRenderer.invoke('frame:quit'),
   /** 창 최소 너비(콘텐츠 기준 px). 하단 막대 단추가 접히기 전까지만 창을 줄일 수 있게 한다. */
   setMinContentWidth: (width) => ipcRenderer.send('frame:setMinContentWidth', Number(width) || 0),

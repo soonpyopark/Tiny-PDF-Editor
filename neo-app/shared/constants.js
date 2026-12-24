@@ -7,9 +7,9 @@
 export const APP_NAME = 'Tiny PDF Editor - NEO';
 
 /**
- * Windows Application User Model ID (must match package.json build.appId and
- * the AppUserModelID on Start Menu / Desktop shortcuts). Keeps taskbar pins
- * and their icons stable across reboot and upgrades.
+ * Windows AppUserModelID (must match package.json build.appId).
+ * main.js calls app.setAppUserModelId.
+ * MSI ShortcutProperty is not used — it often raises install Warning 1946.
  */
 export const APP_ID = 'com.tinypdfeditor.neo';
 
@@ -27,7 +27,7 @@ export const APP_FILE_NAME = 'TinyPDFEditor-NEO';
  *
  * 끝자리 N(0–9)은 `npm run version:bump` 가 올린다 (`1.0.0.9` → `1.0.1.0`). 직접 고치지 않는다.
  */
-export const APP_VERSION = '1.0.2.9';
+export const APP_VERSION = '1.0.3.0';
 
 /**
  * Git 태그 문자열. `1.0.0.1` → `v1.0.0-1`
@@ -49,7 +49,7 @@ export const APP_GIT_TAG = formatAppGitTag(APP_VERSION);
  * Package build id (YYMMDD_HHMMSS). Rewritten by `npm run build:release*`
  * (scripts/sync-build-stamp.mjs); matches the suffix of the produced files.
  */
-export const APP_BUILD_STAMP = '261222_211310';
+export const APP_BUILD_STAMP = '261224_135539';
 
 /**
  * Preferred local web server port (127.0.0.1). If busy, the app tries the next free ports.

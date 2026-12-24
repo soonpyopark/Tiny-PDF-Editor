@@ -7,17 +7,21 @@ import {
   formatAppBuildStamp,
 } from '../../shared/constants.js';
 import { normalizeAccentColor } from '../../shared/theme.js';
+import { getAppContext } from '../context.js';
 import { runtime } from '../runtime.js';
 import { getPublicSettings, getSettings, updateSettings } from '../settingsService.js';
 import { fetchLatestRelease } from '../updateService.js';
-import { ApiError, defineApi } from './registry.js';
+import { defineApi } from './registry.js';
 
 /** `settings.json` + OS-level values the settings UI shows together. */
 function settingsPayload() {
+  const context = getAppContext();
   return {
     ...getSettings(),
     autoLaunch: runtime.autoLaunch?.get() ?? false,
     autoLaunchSupported: runtime.autoLaunch?.supported ?? false,
+    isDev: context.isDev,
+    portable: context.portable,
   };
 }
 
@@ -49,11 +53,4 @@ export function registerCoreApi() {
     if ('closeToTray' in patch) runtime.syncTray?.();
     return settingsPayload();
   });
-
-  /** 일반 설정의 데이터 폴더·실행 형태 표시용. 포트/바인딩 변경 UI는 없다. */
-  defineApi('server.info', 'admin', () => ({
-    ...runtime.server?.info(),
-    stateRoot: runtime.stateRoot,
-    portable: runtime.portable,
-  }));
 }

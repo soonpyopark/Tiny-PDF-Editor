@@ -2,8 +2,12 @@
 <!--
   Per-user MSI (no admin rights needed) for the Electron app.
   Built by scripts/build-release.mjs with:
-    -d AppName=… -d AppId=… -d ExeName=… -d ProductVersion=x.y.z.n -d ProductCode={guid}
+    -d AppName=… -d ExeName=… -d ProductVersion=x.y.z.n -d ProductCode={guid}
     -d StageDir=<absolute path of the unpacked app> -d InstallerDir=<this folder>
+
+  AppUserModelID is not written with MSI ShortcutProperty.
+  (Install Warning 1946 is frequent when search or antivirus locks the .lnk)
+  The process ID is set by app.setAppUserModelId in main.js.
 
   Mutable state (settings, members, backups) lives in %APPDATA% — never inside
   the install folder — so upgrades and uninstalls cannot wipe it.
@@ -140,12 +144,7 @@
           Name="$(AppName)"
           Description="$(AppName)"
           Target="[INSTALLFOLDER]$(ExeName)"
-          WorkingDirectory="INSTALLFOLDER">
-          <!-- Same AUMID as app.setAppUserModelId — required for taskbar pin icon after reboot. -->
-          <ShortcutProperty Key="System.AppUserModel.ID" Value="$(AppId)" />
-          <!-- Pin icon from the installed exe (stable path), not the MSI Icon cache. -->
-          <ShortcutProperty Key="System.AppUserModel.RelaunchIconResource" Value="[INSTALLFOLDER]$(ExeName),0" />
-        </Shortcut>
+          WorkingDirectory="INSTALLFOLDER" />
         <RemoveFolder Id="RemoveApplicationProgramsFolder" Directory="ApplicationProgramsFolder" On="uninstall" />
         <RegistryValue
           Root="HKCU"
@@ -165,10 +164,7 @@
           Name="$(AppName)"
           Description="$(AppName)"
           Target="[INSTALLFOLDER]$(ExeName)"
-          WorkingDirectory="INSTALLFOLDER">
-          <ShortcutProperty Key="System.AppUserModel.ID" Value="$(AppId)" />
-          <ShortcutProperty Key="System.AppUserModel.RelaunchIconResource" Value="[INSTALLFOLDER]$(ExeName),0" />
-        </Shortcut>
+          WorkingDirectory="INSTALLFOLDER" />
         <RegistryValue
           Root="HKCU"
           Key="Software\$(AppName)"

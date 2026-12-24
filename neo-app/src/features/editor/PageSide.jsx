@@ -83,6 +83,7 @@ export default function PageSide({
   markups,
   clipboardCount,
   pageClipImageFp = null,
+  onClipboardRefresh = null,
   pageStep = 1,
   onSelectPage,
   onSelectMarkup = null,
@@ -251,6 +252,7 @@ export default function PageSide({
           pageCount={pageCount || thumbs.length || 0}
           clipboardCount={clipboardCount || 0}
           pageClipImageFp={pageClipImageFp}
+          onClipboardRefresh={onClipboardRefresh}
           pageStep={pageStep}
           pending={pendingInsert}
           onSelectPage={onSelectPage}

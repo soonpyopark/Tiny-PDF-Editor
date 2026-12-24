@@ -98,17 +98,6 @@ export async function api(name, body = {}, options = {}) {
   return payload.data;
 }
 
-/**
- * @param {string} name
- * @param {unknown} [body]
- * @param {{ tab?: string }} [options]
- */
-export async function apiDownload(name, body = {}, options = {}) {
-  const response = await request(name, body, options?.tab ?? '');
-  if (!response.ok) throw await failure(response);
-  return response.blob();
-}
-
 /** Native bridge exposed by preload.cjs as `window.frame`; undefined in a plain browser. */
 export function getNative() {
   return typeof window !== 'undefined' ? window.frame ?? null : null;

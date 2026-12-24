@@ -156,7 +156,7 @@ test('해상도·배율 계산', () => {
   assert.ok(zoom > 4.1 && zoom < 4.2, String(zoom));
 });
 
-test('인쇄 HTML 은 장마다 용지 크기 블록과 그림을 담고 흑백이면 grayscale 을 건다', () => {
+test('인쇄 HTML 은 장마다 용지 크기 블록과 그림을 담는다', () => {
   const layout = layoutSheets([A4, A4], { margin: 'none' });
   const html = buildPrintHtml(layout, ['file:///a.png', 'file:///b "x".png']);
   assert.match(html, /@page\{size:210mm 297mm;margin:0\}/);
@@ -164,6 +164,4 @@ test('인쇄 HTML 은 장마다 용지 크기 블록과 그림을 담고 흑백�
   assert.match(html, /src="file:\/\/\/a\.png"/);
   assert.match(html, /%22x%22/);
   assert.doesNotMatch(html, /grayscale/);
-  const gray = buildPrintHtml(layoutSheets([A4], { color: false }), ['file:///a.png']);
-  assert.match(gray, /grayscale\(1\)/);
 });

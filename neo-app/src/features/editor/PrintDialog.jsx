@@ -15,6 +15,7 @@ import {
  *
  * - indices: null 이면 문서 전체, 배열이면 썸네일에서 고른 쪽 (0 기반).
  * - 설정은 다음에 열 때도 기억한다 (프린터 이름 포함).
+ * - 매수·색상·양면은 시스템 인쇄 창에서 정한다.
  */
 
 const STORAGE_KEY = 'tinypdfneo.printOptions';
@@ -226,7 +227,7 @@ export default function PrintDialog({ open, api, pageCount, pageIndex, pageSizes
   const set = (patch) => setOptions((prev) => normalizePrintOptions({ ...prev, ...patch }));
   const [sheetW, sheetH] = layout.sheetMm;
   const pxPerMm = Math.max(0.2, Math.min((box.w - 8) / sheetW, (box.h - 8) / sheetH));
-  const noPrinter = !options.systemDialog && !options.printer;
+  const noPrinter = !options.printer;
   const canPrint = !printing && !range.error && range.indices.length > 0 && !noPrinter;
   const firstScale = sheet?.cells[0]?.scale;
   const scaleNote =
@@ -264,7 +265,6 @@ export default function PrintDialog({ open, api, pageCount, pageIndex, pageSizes
           </h2>
           <span className="text-sm text-slate-500">
             {pagesLabel} · {sheetCount}장
-            {options.copies > 1 ? ` × ${options.copies}부` : ''}
           </span>
         </div>
 
@@ -275,7 +275,7 @@ export default function PrintDialog({ open, api, pageCount, pageIndex, pageSizes
               <select
                 className={fieldClass}
                 value={options.printer}
-                disabled={options.systemDialog || printing}
+                disabled={printing}
                 data-print="printer"
                 onChange={(e) => set({ printer: e.target.value })}
               >
@@ -324,37 +324,6 @@ export default function PrintDialog({ open, api, pageCount, pageIndex, pageSizes
                 </label>
                 {range.error && rangeMode === 'custom' ? <span className="text-xs text-red-600">{range.error}</span> : null}
               </div>
-            </Row>
-
-            <div className="grid grid-cols-2 gap-3">
-              <Row label="매수">
-                <NumField
-                  min={1}
-                  max={99}
-                  className={fieldClass}
-                  value={options.copies}
-                  data-print="copies"
-                  onCommit={(copies) => set({ copies })}
-                />
-              </Row>
-              <Row label="색상">
-                <select className={fieldClass} value={options.color ? 'color' : 'gray'} data-print="color" onChange={(e) => set({ color: e.target.value === 'color' })}>
-                  <option value="color">컬러</option>
-                  <option value="gray">흑백</option>
-                </select>
-              </Row>
-            </div>
-            <label className="flex items-center gap-2 text-sm text-slate-700">
-              <input type="checkbox" checked={options.collate} disabled={options.copies < 2} onChange={(e) => set({ collate: e.target.checked })} />
-              한 부씩 인쇄
-            </label>
-
-            <Row label="양면">
-              <select className={fieldClass} value={options.duplex} data-print="duplex" onChange={(e) => set({ duplex: e.target.value })}>
-                <option value="simplex">한 면</option>
-                <option value="longEdge">양면 (긴 쪽으로 넘김)</option>
-                <option value="shortEdge">양면 (짧은 쪽으로 넘김)</option>
-              </select>
             </Row>
 
             <div className="grid grid-cols-2 gap-3">
@@ -440,19 +409,9 @@ export default function PrintDialog({ open, api, pageCount, pageIndex, pageSizes
               </div>
             </Row>
 
-            <label className="flex items-start gap-2 text-sm text-slate-700">
-              <input
-                type="checkbox"
-                className="mt-0.5"
-                checked={options.systemDialog}
-                data-print="systemDialog"
-                onChange={(e) => set({ systemDialog: e.target.checked })}
-              />
-              <span>
-                Windows 인쇄 창 열기
-                <span className="block text-xs text-slate-500">프린터 속성(용지함, 인쇄 품질 등)을 직접 정할 때 사용합니다.</span>
-              </span>
-            </label>
+            <p className="m-0 text-xs leading-relaxed text-slate-500">
+              인쇄를 누르면 시스템 인쇄 창이 열립니다. 매수, 색상, 양면은 그 창에서 정합니다.
+            </p>
           </div>
 
           {/* 오른쪽: 미리보기 */}
@@ -510,7 +469,6 @@ export default function PrintDialog({ open, api, pageCount, pageIndex, pageSizes
                               top: c.img.y * pxPerMm,
                               width: c.img.w * pxPerMm,
                               height: c.img.h * pxPerMm,
-                              filter: options.color ? undefined : 'grayscale(1)',
                               transform: c.rotated ? 'rotate(90deg)' : undefined,
                               boxShadow: '0 0 0 1px rgba(0,0,0,0.08)',
                             }}

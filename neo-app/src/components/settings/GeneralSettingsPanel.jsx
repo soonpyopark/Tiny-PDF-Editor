@@ -1,18 +1,16 @@
 import { useState } from 'react';
 import { ACCENT_COLOR_PRESETS, normalizeAccentColor } from '../../../shared/theme.js';
-import { api, getNative } from '../../lib/apiClient.js';
+import { api } from '../../lib/apiClient.js';
 import { useAppInfo } from '../../context/AppInfoContext.jsx';
 import { useDialog } from '../../context/DialogContext.jsx';
 import { useLoad } from '../../hooks/useLoad.js';
 import { applyAccentColor } from '../../lib/theme.js';
-import { Badge, LoadError, Loading, Section, ToggleRow, btnClass, codeClass } from './ui.jsx';
+import { Badge, LoadError, Loading, Section, ToggleRow } from './ui.jsx';
 
 export default function GeneralSettingsPanel() {
   const appInfo = useAppInfo();
   const dialog = useDialog();
-  const native = getNative();
   const { data: settings, loading, error, reload, setData } = useLoad(() => api('settings.get'));
-  const { data: server } = useLoad(() => api('server.info'));
   const [customColor, setCustomColor] = useState('');
 
   if (loading && !settings) return <Loading />;
@@ -37,7 +35,7 @@ export default function GeneralSettingsPanel() {
     void save({ accentColor: accent });
   };
 
-  const runtimeLabel = server?.isDev ? '개발 모드' : server?.portable ? '포터블' : '설치형';
+  const runtimeLabel = settings.isDev ? '개발 모드' : settings.portable ? '포터블' : '설치형';
 
   return (
     <div className="mx-auto max-w-3xl space-y-5">
@@ -52,15 +50,6 @@ export default function GeneralSettingsPanel() {
           <dt className="text-slate-500">실행 형태</dt>
           <dd className="m-0">
             <Badge tone="slate">{runtimeLabel}</Badge>
-          </dd>
-          <dt className="text-slate-500">데이터 폴더</dt>
-          <dd className="m-0 flex flex-wrap items-center gap-2">
-            <code className={`${codeClass} break-all`}>{server?.stateRoot ?? '…'}</code>
-            {native?.openStateFolder ? (
-              <button type="button" className={btnClass} onClick={() => void native.openStateFolder('')}>
-                폴더 열기
-              </button>
-            ) : null}
           </dd>
         </dl>
       </Section>

@@ -47,6 +47,7 @@ function ocrLabel(indices) {
  *   pageStep?: number,
  *   clipboardCount?: number,
  *   pageClipImageFp?: string | null,
+ *   onClipboardRefresh?: (() => void) | null,
  *   onSelectPage: (index: number) => void,
  *   onAction: (action: { type: string, indices?: number[], targetIndex?: number, degrees?: number, paths?: string[], preferImage?: boolean, preferText?: boolean, textKind?: string | null }) => void,
  * }} props
@@ -59,6 +60,7 @@ export default function ThumbnailPanel({
   pageStep = 1,
   clipboardCount = 0,
   pageClipImageFp = null,
+  onClipboardRefresh = null,
   pending = null,
   onSelectPage,
   onAction,
@@ -191,6 +193,8 @@ export default function ThumbnailPanel({
   function probeClipboard() {
     // 메뉴를 연 직후 상태를 비우지 않는다 — Electron 45 클립보드 조회가 끝날 때까지
     // 「붙여넣기」가 잠깐 비활성으로 깜빡이지 않게 한다.
+    // 다른 창에서 복사한 쪽 수도 여기서 다시 읽어, 이 창 메뉴가 회색으로 남지 않게 한다.
+    onClipboardRefresh?.();
     void Promise.all([
       api('pdf.clipboardImageAvailable').catch(() => null),
       api('pdf.clipboardTextAvailable').catch(() => null),

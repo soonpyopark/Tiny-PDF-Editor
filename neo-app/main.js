@@ -71,8 +71,8 @@ if (process.env.TINY_ENABLE_GPU !== '1') {
 }
 app.commandLine.appendSwitch('enable-features', 'NetworkServiceInProcess2');
 
-// Must run before any window / Jump List work so pinned taskbar icons keep the
-// same identity (and icon) after reboot. Matches MSI ShortcutProperty AUMID.
+// Must run before any window / Jump List work so the running app keeps a fixed
+// taskbar identity. MSI shortcuts do not write this ID (install Warning 1946).
 if (process.platform === 'win32') {
   app.setAppUserModelId(APP_ID);
 }
@@ -321,8 +321,6 @@ async function boot() {
     stateRoot: storage.stateRoot,
     portable: storage.portable,
   });
-  runtime.stateRoot = storage.stateRoot;
-  runtime.portable = storage.portable;
   runtime.autoLaunch = {
     supported: !isDev,
     get: () => app.getLoginItemSettings().openAtLogin,
@@ -342,8 +340,6 @@ async function boot() {
       ? path.join(__dirname, '.cache', 'runtime-port.json')
       : path.join(app.getPath('userData'), 'runtime-port.json'),
   });
-  runtime.server = serverManager;
-
   let info;
   try {
     // 기본 포트가 점유돼 있으면 다음 빈 포트로 연다 (httpServer findFreePort).
@@ -727,14 +723,6 @@ function setupMenu() {
 /* -------------------------------------------------------------------------- */
 
 function registerIpc() {
-  ipcMain.handle('frame:getInfo', () => ({
-    platform: process.platform,
-    arch: process.arch,
-    stateRoot: storage.stateRoot,
-    portable: storage.portable,
-    isDev,
-  }));
-
   /** 렌더러가 저장 여부 확인을 끝냈다. proceed 가 true 면 숨기거나 종료한다. */
   ipcMain.on('frame:closeResponse', (event, proceed) => {
     // 문서 창이 저장 여부 확인을 끝낸 응답이면 그 창의 대기자에게 넘긴다.
@@ -750,15 +738,6 @@ function registerIpc() {
 
   ipcMain.handle('frame:openExternal', (_event, url) => {
     openExternalSafe(String(url ?? ''));
-  });
-
-  /** Reveals the state folder (or a sub-folder of it) in the OS file manager. */
-  ipcMain.handle('frame:openStateFolder', async (_event, sub = '') => {
-    const root = path.resolve(storage.stateRoot);
-    const target = path.resolve(root, String(sub ?? ''));
-    if (target !== root && !target.startsWith(root + path.sep)) return false;
-    fs.mkdirSync(target, { recursive: true });
-    return (await shell.openPath(target)) === '';
   });
 
   ipcMain.handle('frame:quit', () => {

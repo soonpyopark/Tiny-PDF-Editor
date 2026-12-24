@@ -14,7 +14,6 @@ import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { APP_ID } from '../shared/constants.js';
 import { buildEngine } from './build-engine.mjs';
 import {
   APP_FILE_NAME,
@@ -158,7 +157,6 @@ function buildMsi(unpackedDir, stamp, arch) {
     'build',
     path.join(projectRoot, 'installer', 'Product.wxs'),
     '-d', `AppName=${APP_NAME}`,
-    '-d', `AppId=${APP_ID}`,
     '-d', `ExeName=${exeName}`,
     '-d', `ProductVersion=${productVersion}`,
     '-d', `ProductCode=${randomUUID().toUpperCase()}`,

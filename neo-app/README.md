@@ -62,4 +62,4 @@ Tiny PDF Editor - neo 저장소 안의 Electron + React 화면입니다. 편집 
 
 ## 앱 이름·버전 바꾸기
 
-`shared/constants.js`(`APP_NAME` / `APP_ID` / `APP_FILE_NAME`) 와 `package.json`(name/version/build.appId), `installer/Product.wxs` 의 UpgradeCode 를 새 앱에 맞게 바꾼다. MSI는 바탕화면·시작 메뉴 바로가기를 만들고, `APP_ID`를 바로가기·프로세스에 맞춰 작업표시줄 고정 아이콘이 재부팅 후에도 유지되게 한다.
+`shared/constants.js`(`APP_NAME` / `APP_ID` / `APP_FILE_NAME`) 와 `package.json`(name/version/build.appId), `installer/Product.wxs` 의 UpgradeCode 를 새 앱에 맞게 바꾼다. MSI는 바탕화면·시작 메뉴 바로가기를 만들고, `APP_ID`는 실행 중인 프로세스에만 건다. 바로가기에 AppUserModelID 를 쓰면 설치 중 Warning 1946 이 자주 난다.

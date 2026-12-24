@@ -272,7 +272,6 @@ export function dpiForSheets(sheetCount) {
  */
 export function buildPrintHtml(layout, imageUrls) {
   const [w, h] = layout.sheetMm;
-  const gray = layout.options.color ? '' : 'filter:grayscale(1);';
   const body = layout.sheets
     .map((sheet) => {
       const cells = sheet.cells
@@ -292,7 +291,7 @@ export function buildPrintHtml(layout, imageUrls) {
     `.sheet{position:relative;width:${w}mm;height:${h}mm;overflow:hidden;break-after:page;page-break-after:always}` +
     '.sheet:last-child{break-after:auto;page-break-after:auto}' +
     '.cell{position:absolute;overflow:hidden}' +
-    `.cell img{position:absolute;display:block;${gray}}` +
+    '.cell img{position:absolute;display:block}' +
     `</style></head><body>${body}</body></html>`
   );
 }

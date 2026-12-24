@@ -65,7 +65,7 @@ let engineCommand = null;
  * @type {Map<string, { windowId: string, child: import('node:child_process').ChildProcess | null, pending: Map<number, { resolve: (msg: any) => void, reject: (err: Error) => void }>, chain: Promise<unknown>, seq: number, stderrTail: string }>}
  */
 const sessions = new Map();
-/** @type {{ pdf: string, count: number } | null} */
+/** @type {{ pdf: string, count: number, imageFingerprint: string | null } | null} */
 let pageClipboard = null;
 /**
  * 세션별 HWPX 변환용 원본 경로.
@@ -1147,6 +1147,7 @@ export function register() {
   defineApi('pdf.pageClipboard', 'user', async () => ({
     count: pageClipboard?.count || 0,
     hasPages: Boolean(pageClipboard?.pdf),
+    imageFingerprint: pageClipboard?.imageFingerprint ?? null,
   }));
 
   defineApi('pdf.undo', 'user', async () => {
@@ -1245,14 +1246,22 @@ export function register() {
   defineApi('pdf.copyPages', 'user', async (body) => {
     const indices = Array.isArray(body?.indices) ? body.indices.map(Number) : [];
     const result = await engineOp({ op: 'extractPages', indices });
-    pageClipboard = { pdf: result.pdf, count: result.count };
+    pageClipboard = {
+      pdf: result.pdf,
+      count: result.count,
+      imageFingerprint: await currentClipboardImageFingerprint(),
+    };
     return { count: result.count };
   });
 
   defineApi('pdf.cutPages', 'user', async (body) => {
     const indices = Array.isArray(body?.indices) ? body.indices.map(Number) : [];
     const result = await engineOp({ op: 'cutPages', indices });
-    pageClipboard = { pdf: result.pdf, count: result.count };
+    pageClipboard = {
+      pdf: result.pdf,
+      count: result.count,
+      imageFingerprint: await currentClipboardImageFingerprint(),
+    };
     return { doc: result.doc, count: result.count };
   });
 
@@ -1362,6 +1371,13 @@ export function register() {
       return null;
     }
     return null;
+  }
+
+  /** 쪽 복사 직후 OS 클립보드 이미지 지문. 다른 창이 같은 이미지를 보고 쪽 붙여넣기를 우선하게 한다. */
+  async function currentClipboardImageFingerprint() {
+    const clip = await readClipboardImage();
+    if (!clip?.buffer?.length) return null;
+    return createHash('sha1').update(clip.buffer).digest('hex');
   }
 
   /**
@@ -1983,7 +1999,7 @@ export function register() {
   // (Electron 은 PDF 뷰어 창을 그대로 인쇄하지 못해 — 빈 쪽이 나온다 — 그림 HTML 방식을 쓴다.)
   defineApi('pdf.printRun', 'user', async (body) => {
     const options = normalizePrintOptions(body?.options);
-    if (!options.systemDialog && !options.printer) throw new ApiError('프린터를 선택해 주세요.');
+    if (!options.printer) throw new ApiError('프린터를 선택해 주세요.');
 
     const sizes = (await engineOp({ op: 'pageSizes' })).sizes ?? [];
     const requested = Array.isArray(body?.indices) ? body.indices.map(Number) : sizes.map((_, i) => i);
@@ -2006,7 +2022,7 @@ export function register() {
           index: indices[position],
           zoom: renderZoomFor(cell, sizes[indices[position]], dpi),
           path: path.join(work, `page-${position}`),
-          gray: !options.color,
+          gray: false,
         });
         imageUrls.push(pathToFileURL(written.path).href);
       }
@@ -2022,18 +2038,15 @@ export function register() {
         "Promise.all([...document.images].map((img) => img.complete ? 1 : new Promise((done) => { img.onload = img.onerror = done; })))",
       );
 
+      // 매수·색상·양면은 시스템 인쇄 창에서 고른다. 배치(용지·방향)만 이 창의 결과를 넘긴다.
       const printOptions = {
-        silent: !options.systemDialog,
+        silent: false,
         printBackground: true,
-        color: options.color,
-        copies: options.copies,
-        collate: options.collate,
+        deviceName: options.printer,
         landscape: layout.electron.landscape,
         pageSize: layout.electron.pageSize,
         margins: { marginType: 'none' },
-        duplexMode: options.duplex,
       };
-      if (!options.systemDialog) printOptions.deviceName = options.printer;
 
       const outcome = await new Promise((resolve) => {
         printWin.webContents.print(printOptions, (success, reason) => resolve({ success, reason: String(reason || '') }));

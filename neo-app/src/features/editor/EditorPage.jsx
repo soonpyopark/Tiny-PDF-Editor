@@ -43,6 +43,26 @@ const SIDE_FOOTER_WIDTH = 300;
 const FOOTER_CONTROLS_MIN_WIDTH = 690;
 const MIN_CONTENT_WIDTH = SIDE_FOOTER_WIDTH + FOOTER_CONTROLS_MIN_WIDTH;
 
+/** 파일 연결·가상 프린터 창의 현재 상태를 눈에 띄는 배지로 보여 준다. */
+function DialogStatusBanner({ ok, okLabel, noLabel }) {
+  return (
+    <div
+      className={`mb-3 flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5 ${
+        ok ? 'border-emerald-300 bg-emerald-50' : 'border-amber-300 bg-amber-50'
+      }`}
+    >
+      <span className="text-sm font-medium text-slate-700">현재 상태</span>
+      <span
+        className={`rounded-full px-3 py-1 text-sm font-bold tracking-wide ${
+          ok ? 'bg-emerald-600 text-white' : 'bg-amber-500 text-white'
+        }`}
+      >
+        {ok ? okLabel : noLabel}
+      </span>
+    </div>
+  );
+}
+
 /** 본문 가운데 진행 안내에 보여 줄 "3 / 20" 과 처리 중인 대상 이름. */
 function progressDetail(progress) {
   if (progress.op === 'hwpExport') return { count: progress.label, name: progress.note };
@@ -1321,10 +1341,32 @@ export default function EditorPage({
     try {
       const clip = await api('pdf.pageClipboard');
       setClipboardCount(Number(clip.count) || 0);
+      // 다른 창·탭에서 복사한 쪽도 같은 이미지 지문으로 판별한다.
+      if (clip.hasPages) setPageClipImageFp(clip.imageFingerprint || null);
     } catch {
       setClipboardCount(0);
     }
   }
+
+  // 다른 창에서 쪽을 복사한 뒤 이 창·탭으로 돌아오면 붙여넣기 메뉴가 바로 켜지게 한다.
+  useEffect(() => {
+    if (!active) return undefined;
+    void refreshClipboardCount();
+    const sync = () => {
+      void refreshClipboardCount();
+    };
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') sync();
+    };
+    window.addEventListener('focus', sync);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.removeEventListener('focus', sync);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+    // refreshClipboardCount 는 매 렌더마다 새로 만들어지므로 여기서는 호출만 한다.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active]);
 
   async function deletePages(indices) {
     const list = (indices || []).filter((index) => Number.isInteger(index));
@@ -2064,17 +2106,22 @@ export default function EditorPage({
         void dialog.alert({ title: 'PDF 파일 연결', body: 'Windows에서만 사용할 수 있습니다.' });
         return;
       }
-      const statusLine = statusInfo.registered ? '등록됨' : '등록 안 됨';
+      const registered = Boolean(statusInfo.registered);
       const choice = await dialog.choose({
         title: 'PDF 파일 연결',
-        body:
-          `현재 상태: ${statusLine}\n\n` +
-          '「연결」: Windows 연결 프로그램 목록에 Tiny PDF Editor - NEO를 추가합니다.\n' +
-          '「연결 해제」: 이 프로그램으로 등록한 항목을 삭제합니다.\n' +
-          '「기본 앱 설정 열기」: Windows에서 PDF를 여는 기본 프로그램을 고릅니다.\n\n' +
-          '연결만으로는 기본 앱이 바뀌지 않습니다.\n' +
-          'PDF를 더블클릭해 이 프로그램으로 열려면, Windows 설정에서\n' +
-          '기본 앱을 「Tiny PDF Editor - NEO」로 선택하세요.',
+        body: (
+          <div>
+            <DialogStatusBanner ok={registered} okLabel="등록됨" noLabel="등록 안 됨" />
+            <div className="whitespace-pre-line">
+              {'「연결」: Windows 연결 프로그램 목록에 Tiny PDF Editor - NEO를 추가합니다.\n' +
+                '「연결 해제」: 이 프로그램으로 등록한 항목을 삭제합니다.\n' +
+                '「기본 앱 설정 열기」: Windows에서 PDF를 여는 기본 프로그램을 고릅니다.\n\n' +
+                '연결만으로는 기본 앱이 바뀌지 않습니다.\n' +
+                'PDF를 더블클릭해 이 프로그램으로 열려면, Windows 설정에서\n' +
+                '기본 앱을 「Tiny PDF Editor - NEO」로 선택하세요.'}
+            </div>
+          </div>
+        ),
         primaryLabel: statusInfo.registered ? '연결 해제' : '연결',
         extraLabel: '기본 앱 설정 열기',
         cancelLabel: '닫기',
@@ -2097,16 +2144,21 @@ export default function EditorPage({
         void dialog.alert({ title: '가상 프린터', body: '이 환경에서는 가상 프린터를 쓸 수 없습니다.' });
         return;
       }
-      const statusLine = statusInfo.installed ? '설치됨' : '설치 안 됨';
+      const installed = Boolean(statusInfo.installed);
       const choice = await dialog.choose({
         title: '가상 프린터',
-        body:
-          `현재 상태: ${statusLine}\n\n` +
-          '다른 프로그램의 인쇄 창에서 「Tiny PDF Editor」를 고르면\n' +
-          'PDF가 다운로드 폴더에 저장된 뒤 이 프로그램에서 열립니다.\n' +
-          '앱이 꺼져 있어도 인쇄하면 자동으로 열립니다.\n' +
-          'Windows 기본 「Microsoft Print to PDF」 드라이버를 사용합니다.',
-        primaryLabel: statusInfo.installed ? '제거' : '설치',
+        body: (
+          <div>
+            <DialogStatusBanner ok={installed} okLabel="설치됨" noLabel="설치 안 됨" />
+            <div className="whitespace-pre-line">
+              {'다른 프로그램의 인쇄 창에서 「Tiny PDF Editor」를 고르면\n' +
+                'PDF가 다운로드 폴더에 저장된 뒤 이 프로그램에서 열립니다.\n' +
+                '앱이 꺼져 있어도 인쇄하면 자동으로 열립니다.\n' +
+                'Windows 기본 「Microsoft Print to PDF」 드라이버를 사용합니다.'}
+            </div>
+          </div>
+        ),
+        primaryLabel: installed ? '제거' : '설치',
         cancelLabel: '닫기',
       });
       if (choice !== 'primary') return;
@@ -2464,6 +2516,7 @@ export default function EditorPage({
           markupTabRequest={markupTabRequest}
           clipboardCount={clipboardCount}
           pageClipImageFp={pageClipImageFp}
+          onClipboardRefresh={() => void refreshClipboardCount()}
           pageStep={pageStep}
           onSelectPage={(index) => void goTo(index)}
           onSelectMarkup={(entry) => void goToMarkup(entry)}
