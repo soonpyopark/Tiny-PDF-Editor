@@ -20,8 +20,8 @@ contextBridge.exposeInMainWorld('frame', {
     ipcRenderer.on('pdf:log', listener);
     return () => ipcRenderer.removeListener('pdf:log', listener);
   },
-  /** 새 문서 창을 열고 파일 경로를 넘긴다. */
-  openDocumentWindow: (filePath) => ipcRenderer.invoke('frame:openDocumentWindow', filePath),
+  /** 새 문서 창을 열고 파일 경로를 넘긴다. 경로 없이 { newDoc: true } 면 빈 문서를 만든 창을 연다. */
+  openDocumentWindow: (filePath, options) => ipcRenderer.invoke('frame:openDocumentWindow', filePath, options),
   /** 이 창을 앞으로 가져온다 (외부에서 연 파일이 이 창에 열렸을 때). */
   focusWindow: () => ipcRenderer.invoke('frame:focusWindow'),
   focusOpenDocument: (filePath) => ipcRenderer.invoke('frame:focusOpenDocument', filePath),

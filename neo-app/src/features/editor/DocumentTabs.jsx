@@ -10,6 +10,8 @@ import EditorPage from './EditorPage.jsx';
  * - 활성 탭만 보이고, 숨은 탭은 상태를 유지한다.
  * - 첫 탭의 키는 '' 이고 엔진 세션은 창 식별자 그대로 쓴다 (기존 동작과 같다).
  * - 탭은 끌어서 순서를 바꿀 수 있다. 키와 문서 세션은 그대로 두고 줄 순서만 바꾼다.
+ * - 경로 없는 탭은 '새 문서 N' 으로 구분한다. 번호는 탭이 생길 때 비어 있는 가장 작은 수다.
+ * - Ctrl+W 탭 닫기, Ctrl+Tab / Ctrl+Shift+Tab 탭 전환.
  * - 창 닫기 요청은 여기서 수정된 탭을 차례로 확인한 뒤 응답한다.
  */
 
@@ -41,11 +43,21 @@ function readOpenParam() {
   }
 }
 
+/** 파일 > 새 문서로 연 창(?new=1)이면 첫 탭에 빈 문서를 만든다. */
+function readNewParam() {
+  try {
+    return new URL(window.location.href).searchParams.get('new') === '1';
+  } catch {
+    return false;
+  }
+}
+
 function clearOpenParam() {
   try {
     const url = new URL(window.location.href);
-    if (!url.searchParams.has('open')) return;
+    if (!url.searchParams.has('open') && !url.searchParams.has('new')) return;
     url.searchParams.delete('open');
+    url.searchParams.delete('new');
     window.history.replaceState(null, '', url.toString());
   } catch {
     // URL 을 바꾸지 못해도 열기는 이미 끝났다.
@@ -65,13 +77,22 @@ function sameState(a, b) {
     a.name === b.name &&
     a.path === b.path &&
     a.open === b.open &&
-    a.modified === b.modified
+    a.modified === b.modified &&
+    a.opening === b.opening
   );
+}
+
+/** 열린 대화상자가 보이면 탭 단축키를 쓰지 않는다 (대화상자 뒤의 탭이 닫히거나 바뀌지 않게). */
+function modalOpen() {
+  return [...document.querySelectorAll('[aria-modal="true"]')].some((el) => el.getClientRects().length > 0);
 }
 
 export default function DocumentTabs() {
   const dialog = useDialog();
-  const [tabs, setTabs] = useState(() => [{ key: '', initialPath: readOpenParam() }]);
+  const [tabs, setTabs] = useState(() => {
+    const initialPath = readOpenParam();
+    return [{ key: '', initialPath, createNew: !initialPath && readNewParam(), blankNo: 0 }];
+  });
   const [activeKey, setActiveKey] = useState('');
   const [states, setStates] = useState(/** @type {Record<string, any>} */ ({}));
   const [dragKey, setDragKey] = useState(/** @type {string | null} */ (null));
@@ -131,10 +152,41 @@ export default function DocumentTabs() {
     const key = newTabKey();
     const frame = window.frame;
     if (frame?.reserveDocumentOpen && !(await frame.reserveDocumentOpen(key, filePath))) return false;
-    setTabs((prev) => [...prev, { key, initialPath: filePath }]);
+    setTabs((prev) => [...prev, { key, initialPath: filePath, createNew: false, blankNo: 0 }]);
     setActiveKey(key);
     return true;
   }, []);
+
+  /** 파일 > 새 문서 (새 탭 설정)와 탭 줄의 + 단추: 빈 문서를 만든 탭을 끝에 붙인다. */
+  const openBlankTab = useCallback(() => {
+    const key = newTabKey();
+    setTabs((prev) => [...prev, { key, initialPath: '', createNew: true, blankNo: 0 }]);
+    setActiveKey(key);
+  }, []);
+
+  // 경로 없는 탭에 '새 문서 N' 번호를 붙이고, 파일이 열린 탭의 번호는 돌려준다.
+  useEffect(() => {
+    setTabs((prev) => {
+      const used = new Set(prev.filter((tab) => tab.blankNo && !states[tab.key]?.path).map((tab) => tab.blankNo));
+      let changed = false;
+      const next = prev.map((tab) => {
+        const info = states[tab.key];
+        if (!info) return tab;
+        if (info.path) {
+          if (!tab.blankNo) return tab;
+          changed = true;
+          return { ...tab, blankNo: 0 };
+        }
+        if (tab.blankNo || info.opening) return tab;
+        let blankNo = 1;
+        while (used.has(blankNo)) blankNo += 1;
+        used.add(blankNo);
+        changed = true;
+        return { ...tab, blankNo };
+      });
+      return changed ? next : prev;
+    });
+  }, [states]);
 
   useEffect(() => window.frame?.onActivateDocumentTab?.((key) => {
     if (tabsRef.current.some((tab) => tab.key === key)) setActiveKey(key);
@@ -165,6 +217,28 @@ export default function DocumentTabs() {
     // 이 탭의 엔진 프로세스를 끈다. 첫 탭 세션도 같은 방식으로 정리된다.
     void apiRaw('pdf.closeTab', {}, { tab: key }).catch(() => undefined);
   }, []);
+
+  useEffect(() => {
+    const onKeyDown = (event) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || modalOpen()) return;
+      const key = event.key.toLowerCase();
+      if (key === 'w' && !event.shiftKey) {
+        event.preventDefault();
+        // 누르고 있어도 탭을 한 번만 닫는다.
+        if (!event.repeat) void closeTab(activeRef.current);
+        return;
+      }
+      if (key !== 'tab') return;
+      event.preventDefault();
+      const step = event.shiftKey ? -1 : 1;
+      const list = tabsRef.current;
+      if (list.length < 2) return;
+      const index = list.findIndex((tab) => tab.key === activeRef.current);
+      setActiveKey(list[(index + step + list.length) % list.length].key);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [closeTab]);
 
   // 창 닫기: 수정된 탭을 차례로 확인한다. 하나라도 취소하면 닫기를 막는다.
   useEffect(() => {
@@ -217,7 +291,11 @@ export default function DocumentTabs() {
           {tabs.map((tab) => {
             const info = states[tab.key];
             const selected = tab.key === activeKey;
-            const label = info?.name || '빈 문서(noname)';
+            const opening = Boolean(tab.initialPath) && (!info || info.opening);
+            let label = '새 문서';
+            if (info?.path) label = info.name;
+            else if (tab.blankNo) label = `새 문서 ${tab.blankNo}`;
+            else if (opening) label = tab.initialPath.split(/[\\/]/).pop() || tab.initialPath;
             const hint = dropHint?.key === tab.key ? dropHint : null;
             return (
               <div
@@ -308,7 +386,7 @@ export default function DocumentTabs() {
                 {info?.modified ? <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-app-accent" title="수정됨" /> : null}
                 <button
                   type="button"
-                  title="닫기"
+                  title="닫기 (Ctrl+W)"
                   aria-label="문서 닫기"
                   className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-slate-500 hover:bg-slate-200 hover:text-slate-800"
                   onClick={(event) => {
@@ -323,6 +401,17 @@ export default function DocumentTabs() {
               </div>
             );
           })}
+          <button
+            type="button"
+            title="새 탭"
+            aria-label="새 탭"
+            className="mb-1 inline-flex h-7 w-7 shrink-0 self-center items-center justify-center rounded text-slate-500 hover:bg-slate-200 hover:text-slate-800"
+            onClick={openBlankTab}
+          >
+            <svg viewBox="0 0 12 12" className="h-3 w-3" aria-hidden="true">
+              <path d="M6 1v10M1 6h10" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+            </svg>
+          </button>
         </div>
       )}
 
@@ -336,9 +425,11 @@ export default function DocumentTabs() {
             tabKey={tab.key}
             active={tab.key === activeKey}
             initialPath={tab.initialPath}
+            createNew={tab.createNew}
             onDocChange={handleDocChange}
             onFocusOpenTab={focusLocalDocument}
             onOpenInNewTab={openInNewTab}
+            onOpenBlankTab={openBlankTab}
             onRegisterControls={registerControls}
           />
         </div>

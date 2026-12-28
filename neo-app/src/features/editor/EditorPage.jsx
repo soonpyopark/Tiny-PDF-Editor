@@ -179,9 +179,11 @@ function windowIndices(center, facingMode, count) {
  *   tabKey?: string,
  *   active?: boolean,
  *   initialPath?: string,
- *   onDocChange?: (tabKey: string, state: { name: string, path: string, open: boolean, modified: boolean }) => void,
+ *   createNew?: boolean,
+ *   onDocChange?: (tabKey: string, state: { name: string, path: string, open: boolean, modified: boolean, opening: boolean }) => void,
  *   onFocusOpenTab?: (filePath: string) => boolean,
  *   onOpenInNewTab?: (filePath: string) => Promise<boolean>,
+ *   onOpenBlankTab?: () => void,
  *   onRegisterControls?: (tabKey: string, controls: { confirmClose: () => Promise<boolean>, closeDoc: () => void, openPaths: (paths: string[]) => Promise<void> } | null) => void,
  * }} props
  */
@@ -189,9 +191,11 @@ export default function EditorPage({
   tabKey = '',
   active = true,
   initialPath = '',
+  createNew = false,
   onDocChange,
   onFocusOpenTab,
   onOpenInNewTab,
+  onOpenBlankTab,
   onRegisterControls,
 }) {
   const dialog = useDialog();
@@ -298,12 +302,20 @@ export default function EditorPage({
   }
 
   // 넘어온 파일(?open= 또는 새 탭으로 연 파일)을 이 탭의 엔진으로 연다.
+  // 새 문서로 만든 탭·창(createNew)은 파일 대신 빈 문서를 만든다.
   const openInPlacePendingRef = useRef(Boolean(initialPath));
   const initialOpenStartedRef = useRef(false);
+  // 처음 넘어온 파일을 여는 동안에는 탭 이름에 번호를 매기지 않는다 (곧 파일 이름으로 바뀐다).
+  const [initialOpening, setInitialOpening] = useState(Boolean(initialPath));
   useEffect(() => {
-    if (!initialPath || initialOpenStartedRef.current) return;
-    initialOpenStartedRef.current = true;
-    void openRecent(initialPath);
+    if (initialOpenStartedRef.current) return;
+    if (initialPath) {
+      initialOpenStartedRef.current = true;
+      void openRecent(initialPath).finally(() => setInitialOpening(false));
+    } else if (createNew) {
+      initialOpenStartedRef.current = true;
+      void createBlankDocument();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const passwordPathRef = useRef('');
@@ -1204,14 +1216,32 @@ export default function EditorPage({
     return choice === 'extra';
   }
 
+  /**
+   * 파일 열기와 같은 규칙: 빈 탭이면 여기에 만들고, 문서가 있으면 보던 문서는 두고
+   * 설정에 따라 새 창이나 새 탭에 빈 문서를 만든다.
+   */
   async function newDoc() {
     setError('');
-    const proceed = await confirmUnsavedChanges({
-      title: '저장 여부',
-      body: '현재 문서가 수정되었습니다.\n저장하시겠습니까?',
-      extraLabel: '저장하지 않고 열기',
-    });
-    if (!proceed) return;
+    if (openInPlacePendingRef.current || passwordPathRef.current || !isEffectivelyEmpty(docRef.current)) {
+      const native = window.frame;
+      if ((await readOpenTarget()) && native?.openDocumentWindow) {
+        if ((await native.openDocumentWindow('', { newDoc: true })) !== false) return;
+      }
+      if (onOpenBlankTab) {
+        onOpenBlankTab();
+        return;
+      }
+      const proceed = await confirmUnsavedChanges({
+        title: '저장 여부',
+        body: '현재 문서가 수정되었습니다.\n저장하시겠습니까?',
+        extraLabel: '저장하지 않고 열기',
+      });
+      if (!proceed) return;
+    }
+    await createBlankDocument();
+  }
+
+  async function createBlankDocument() {
     try {
       const created = await api('pdf.new');
       await showDocument(created.doc, 0, { fitWidth: true });
@@ -2421,8 +2451,9 @@ export default function EditorPage({
       path: doc.path || (passwordWaiterRef.current ? '' : passwordPath),
       open: Boolean(doc.open),
       modified: Boolean(doc.modified),
+      opening: initialOpening,
     });
-  }, [onDocChange, tabKey, doc.open, doc.name, doc.path, doc.modified, passwordPath]);
+  }, [onDocChange, tabKey, doc.open, doc.name, doc.path, doc.modified, passwordPath, initialOpening]);
 
   useEffect(() => {
     window.frame?.setOpenDocumentPath?.(tabKey, doc.path || '');

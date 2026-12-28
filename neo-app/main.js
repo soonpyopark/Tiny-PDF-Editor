@@ -433,15 +433,18 @@ function createMainWindow(appUrl, openPath = '') {
 /**
  * 보기 > 새 창으로 열기: 같은 앱을 가리키는 새 창을 만든다.
  * 그 창은 자기 PDF 엔진 세션을 쓰므로 문서가 섞이지 않는다.
+ * 파일 > 새 문서(newDoc)는 경로 없이 빈 문서를 만든 창을 연다.
  * @param {string} filePath
+ * @param {{ newDoc?: boolean }} [options]
  */
-function openDocumentWindow(filePath) {
+function openDocumentWindow(filePath, { newDoc = false } = {}) {
   if (!appUrlBase) return false;
   if (focusDocumentMatch(openDocuments.find(filePath))) return true;
   const windowId = randomUUID().replace(/-/g, '');
   const url = new URL(appUrlBase);
   url.searchParams.set('win', windowId);
   if (filePath) url.searchParams.set('open', filePath);
+  else if (newDoc) url.searchParams.set('new', '1');
   // 새 문서 창이 메인(이전 문서)보다 앞에 오도록 포커스한다.
   createAppWindow(url.toString(), { main: false, windowId, focusOnShow: true, openPath: filePath });
   return true;
@@ -772,8 +775,8 @@ function registerIpc() {
   });
 
   /** 보기 > 새 창으로 열기: 파일 경로를 가진 새 문서 창을 연다. */
-  ipcMain.handle('frame:openDocumentWindow', (_event, filePath) =>
-    openDocumentWindow(String(filePath ?? '').trim()),
+  ipcMain.handle('frame:openDocumentWindow', (_event, filePath, options) =>
+    openDocumentWindow(String(filePath ?? '').trim(), { newDoc: options?.newDoc === true }),
   );
 
   ipcMain.handle('frame:focusOpenDocument', (event, filePath) =>
