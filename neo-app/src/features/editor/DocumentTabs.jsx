@@ -9,8 +9,24 @@ import EditorPage from './EditorPage.jsx';
  * - 탭 하나 = EditorPage 인스턴스 하나 = PDF 엔진 세션 하나.
  * - 활성 탭만 보이고, 숨은 탭은 상태를 유지한다.
  * - 첫 탭의 키는 '' 이고 엔진 세션은 창 식별자 그대로 쓴다 (기존 동작과 같다).
+ * - 탭은 끌어서 순서를 바꿀 수 있다. 키와 문서 세션은 그대로 두고 줄 순서만 바꾼다.
  * - 창 닫기 요청은 여기서 수정된 탭을 차례로 확인한 뒤 응답한다.
  */
+
+/** 탭 하나를 대상 탭의 앞이나 뒤로 옮긴다. 같은 자리면 원래 배열을 돌려준다. */
+function moveTab(list, fromKey, targetKey, after) {
+  const from = list.findIndex((tab) => tab.key === fromKey);
+  if (from < 0 || fromKey === targetKey) return list;
+  const moving = list[from];
+  const without = list.filter((tab) => tab.key !== fromKey);
+  let insert = without.findIndex((tab) => tab.key === targetKey);
+  if (insert < 0) return list;
+  if (after) insert += 1;
+  if (insert === from) return list;
+  const next = [...without];
+  next.splice(insert, 0, moving);
+  return next;
+}
 
 const SELECTED_TAB =
   'bg-white text-slate-800 before:absolute before:inset-x-0 before:top-0 before:h-[2px] before:rounded-t-md before:bg-app-accent before:content-[\'\']';
@@ -58,6 +74,8 @@ export default function DocumentTabs() {
   const [tabs, setTabs] = useState(() => [{ key: '', initialPath: readOpenParam() }]);
   const [activeKey, setActiveKey] = useState('');
   const [states, setStates] = useState(/** @type {Record<string, any>} */ ({}));
+  const [dragKey, setDragKey] = useState(/** @type {string | null} */ (null));
+  const [dropHint, setDropHint] = useState(/** @type {{ key: string, after: boolean } | null} */ (null));
 
   // 콜백과 비동기 흐름에서 최신 값을 읽기 위한 참조
   const tabsRef = useRef(tabs);
@@ -67,6 +85,26 @@ export default function DocumentTabs() {
   const statesRef = useRef(states);
   statesRef.current = states;
   const controlsRef = useRef(/** @type {Map<string, { confirmClose: () => Promise<boolean>, closeDoc: () => void, openPaths: (paths: string[]) => Promise<void> }>} */ (new Map()));
+  const tabDragRef = useRef(/** @type {{ key: string, x: number, y: number, moved: boolean } | null} */ (null));
+  const dropHintRef = useRef(/** @type {{ key: string, after: boolean } | null} */ (null));
+  const htmlDragKeyRef = useRef(/** @type {string | null} */ (null));
+
+  const clearTabDrag = () => {
+    tabDragRef.current = null;
+    dropHintRef.current = null;
+    setDragKey(null);
+    setDropHint(null);
+  };
+
+  const hintAt = (clientX, clientY, fromKey) => {
+    const node = document.elementFromPoint(clientX, clientY);
+    const tabEl = node instanceof Element ? node.closest('[data-tab-key]') : null;
+    if (!tabEl) return null;
+    const key = tabEl.getAttribute('data-tab-key') ?? '';
+    if (key === fromKey) return null;
+    const rect = tabEl.getBoundingClientRect();
+    return { key, after: clientX > rect.left + rect.width / 2 };
+  };
 
   useEffect(() => {
     clearOpenParam();
@@ -180,17 +218,92 @@ export default function DocumentTabs() {
             const info = states[tab.key];
             const selected = tab.key === activeKey;
             const label = info?.name || '빈 문서(noname)';
+            const hint = dropHint?.key === tab.key ? dropHint : null;
             return (
               <div
                 key={tab.key || 'main'}
                 role="tab"
+                data-tab-key={tab.key}
                 aria-selected={selected}
                 title={label}
+                draggable={tabs.length > 1}
                 onClick={() => setActiveKey(tab.key)}
+                onDragStart={(event) => {
+                  if (event.target instanceof Element && event.target.closest('button')) {
+                    event.preventDefault();
+                    return;
+                  }
+                  htmlDragKeyRef.current = tab.key;
+                  event.dataTransfer.setData('text/plain', tab.key || 'main');
+                  event.dataTransfer.effectAllowed = 'move';
+                  setDragKey(tab.key);
+                  setActiveKey(tab.key);
+                }}
+                onDragOver={(event) => {
+                  const fromKey = htmlDragKeyRef.current;
+                  if (fromKey == null || fromKey === tab.key) return;
+                  event.preventDefault();
+                  event.dataTransfer.dropEffect = 'move';
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  const hint = { key: tab.key, after: event.clientX > rect.left + rect.width / 2 };
+                  dropHintRef.current = hint;
+                  setDropHint(hint);
+                }}
+                onDrop={(event) => {
+                  const fromKey = htmlDragKeyRef.current;
+                  if (fromKey == null) return;
+                  event.preventDefault();
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  const after = event.clientX > rect.left + rect.width / 2;
+                  setTabs((prev) => moveTab(prev, fromKey, tab.key, after));
+                  htmlDragKeyRef.current = null;
+                  clearTabDrag();
+                }}
+                onDragEnd={() => {
+                  htmlDragKeyRef.current = null;
+                  clearTabDrag();
+                }}
+                onPointerDown={(event) => {
+                  if (event.button !== 0 || tabs.length < 2) return;
+                  if (event.target instanceof Element && event.target.closest('button')) return;
+                  tabDragRef.current = { key: tab.key, x: event.clientX, y: event.clientY, moved: false };
+                  event.currentTarget.setPointerCapture(event.pointerId);
+                }}
+                onPointerMove={(event) => {
+                  const drag = tabDragRef.current;
+                  if (!drag || drag.key !== tab.key) return;
+                  if (!drag.moved && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 5) return;
+                  drag.moved = true;
+                  setDragKey(drag.key);
+                  setActiveKey(drag.key);
+                  const hint = hintAt(event.clientX, event.clientY, drag.key);
+                  dropHintRef.current = hint;
+                  setDropHint(hint);
+                }}
+                onPointerUp={(event) => {
+                  const drag = tabDragRef.current;
+                  if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+                    event.currentTarget.releasePointerCapture(event.pointerId);
+                  }
+                  if (!drag?.moved) {
+                    clearTabDrag();
+                    return;
+                  }
+                  const hint = hintAt(event.clientX, event.clientY, drag.key) || dropHintRef.current;
+                  if (hint) setTabs((prev) => moveTab(prev, drag.key, hint.key, hint.after));
+                  clearTabDrag();
+                }}
+                onPointerCancel={() => clearTabDrag()}
                 className={`relative -mb-px flex h-9 min-w-[120px] max-w-[260px] shrink-0 cursor-pointer items-center gap-2 rounded-t-md border border-b-0 border-app-border pl-3 pr-1.5 text-[13px] ${
                   selected ? SELECTED_TAB : IDLE_TAB
-                }`}
+                } ${dragKey === tab.key ? 'opacity-60' : ''}`}
               >
+                {hint ? (
+                  <span
+                    aria-hidden="true"
+                    className={`pointer-events-none absolute top-1 bottom-1 w-0.5 rounded bg-app-accent ${hint.after ? 'right-0' : 'left-0'}`}
+                  />
+                ) : null}
                 <span className="min-w-0 flex-1 truncate">{label}</span>
                 {info?.modified ? <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-app-accent" title="수정됨" /> : null}
                 <button
