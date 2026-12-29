@@ -30,7 +30,6 @@ import {
   stopInstanceHeartbeat,
 } from './electron/instanceHeartbeat.js';
 import { startupLog } from './electron/startupLog.js';
-import { hideTitleBarIcon } from './electron/windowIcon.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -470,7 +469,8 @@ function createAppWindow(appUrl, { main, windowId, focusOnShow = false, openPath
     backgroundColor: '#0f172a',
     autoHideMenuBar: true,
     show: false,
-    ...(icon ? { icon } : {}),
+    // Windows 제목줄과 작업 표시줄에 앱 아이콘을 둔다. macOS 제목줄에는 아이콘을 두지 않는다.
+    ...(process.platform !== 'darwin' && icon ? { icon } : {}),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -479,8 +479,6 @@ function createAppWindow(appUrl, { main, windowId, focusOnShow = false, openPath
     },
   });
 
-  // 제목줄 아이콘 제거는 백그라운드에서 한다. 예전처럼 opacity 0 으로 기다리면
-  // 회사 PC 에서 PowerShell 이 느리거나 막힐 때 창이 안 보이는 「무반응」이 된다.
   const reveal = () => {
     if (win.isDestroyed() || win.isVisible()) return;
     win.show();
@@ -490,7 +488,6 @@ function createAppWindow(appUrl, { main, windowId, focusOnShow = false, openPath
       splash.closeWhenReady();
       splash = null;
     }
-    void hideTitleBarIcon(win);
   };
   win.once('ready-to-show', reveal);
   // 회사 PC 에서 렌더러 첫 페인트가 늦거나 ready-to-show 가 안 오면 창이 숨은 채로 남는다.
