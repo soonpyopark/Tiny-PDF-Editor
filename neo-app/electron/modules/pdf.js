@@ -11,7 +11,8 @@ import readline from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { app, BrowserWindow, ClipboardItem, clipboard, dialog, nativeImage, shell } from 'electron';
 import { ApiError, currentWindowId, defineApi } from '../api/registry.js';
-import { layoutSheets, normalizePrintOptions } from '../../shared/printLayout.js';
+import { layoutSheets, normalizePrintOptions, printPageRanges } from '../../shared/printLayout.js';
+import { formatPrintRangeText, prefillWindowsPrintDialog } from '../print/prefillPrintRange.mjs';
 import {
   disablePrinter,
   enablePrinter,
@@ -2018,17 +2019,28 @@ export function register() {
     };
   });
 
-  // 미리보기 배치를 임시 PDF 에 담고, 그 PDF 를 시스템 인쇄 창으로 보낸다.
-  // 프린터·매수·색상·양면은 시스템 창에서 고른다. 원본 문서는 바꾸지 않는다.
+  // 문서 전체를 미리보기와 같은 배치의 임시 PDF 로 만들고, 고른 프린터와 쪽 범위를 시스템 인쇄 창에 넘긴다.
+  // 모아찍기를 쓰면 그 범위는 원본 쪽이 아니라 장 번호다. 매수·색상·양면은 시스템 창에서 고른다.
+  // 원본 문서는 바꾸지 않는다.
   defineApi('pdf.printRun', 'user', async (body) => {
     const options = normalizePrintOptions(body?.options);
+    if (!options.printer) throw new ApiError('프린터를 선택해 주세요.');
+    const owner = ownerWindow();
+    const printers = owner ? await owner.webContents.getPrintersAsync() : [];
+    const chosen = printers.find((item) => String(item.name) === options.printer);
+    if (!chosen) throw new ApiError('프린터를 선택해 주세요.');
 
     const sizes = (await engineOp({ op: 'pageSizes' })).sizes ?? [];
     const requested = Array.isArray(body?.indices) ? body.indices.map(Number) : sizes.map((_, i) => i);
     const indices = requested.filter((i) => Number.isInteger(i) && i >= 0 && i < sizes.length);
     if (!indices.length) throw new ApiError('인쇄할 쪽이 없습니다.');
 
-    const layout = layoutSheets(indices.map((i) => sizes[i]), options);
+    const allIndices = sizes.map((_, i) => i);
+    const layout = layoutSheets(sizes, options);
+    const pageRanges = printPageRanges(indices, sizes.length, options.perSheet);
+    const printedSheets = pageRanges
+      ? pageRanges.reduce((sum, range) => sum + (range.to - range.from + 1), 0)
+      : layout.sheets.length;
 
     const work = fs.mkdtempSync(path.join(os.tmpdir(), 'tiny-neo-print-'));
     let printWin = null;
@@ -2037,7 +2049,7 @@ export function register() {
       await engineOp({
         op: 'printPdf',
         path: pdfPath,
-        indices,
+        indices: allIndices,
         sheetMm: layout.sheetMm,
         sheets: layout.sheets,
       });
@@ -2053,23 +2065,32 @@ export function register() {
       // 숨긴 창은 화면 캡처도 되지 않으므로, 쪽 수가 맞는 PDF 가 나올 때까지 짧게 다시 본다.
       await waitForPdfPrintReady(printWin, layout.sheets.length);
 
-      // 용지·방향은 임시 PDF 와 미리보기가 이미 맞춰 두었다. 프린터는 시스템 창이 고른다.
+      // 용지·방향은 임시 PDF 와 미리보기가 이미 맞춰 두었다. 고른 프린터와 쪽은 시스템 창에 넘긴다.
       const printOptions = {
         silent: false,
         printBackground: true,
+        deviceName: chosen.name,
         landscape: layout.electron.landscape,
         pageSize: layout.electron.pageSize,
         margins: { marginType: 'none' },
       };
+      if (pageRanges) printOptions.pageRanges = pageRanges;
 
-      const outcome = await new Promise((resolve) => {
+      const outcomePromise = new Promise((resolve) => {
         printWin.webContents.print(printOptions, (success, reason) => resolve({ success, reason: String(reason || '') }));
       });
+      // Windows 인쇄 창은 deviceName 과 pageRanges 를 화면에 보여 주지 않으므로, 창이 뜬 뒤 직접 넣는다.
+      prefillWindowsPrintDialog({
+        rangeText: pageRanges ? formatPrintRangeText(pageRanges) : '',
+        printerName: String(chosen.name),
+        printerDisplayName: String(chosen.displayName || chosen.name),
+      });
+      const outcome = await outcomePromise;
       if (!outcome.success) {
-        if (/cancel/i.test(outcome.reason)) return { ok: false, canceled: true, sheets: layout.sheets.length };
+        if (/cancel/i.test(outcome.reason)) return { ok: false, canceled: true, sheets: printedSheets };
         throw new ApiError(`인쇄하지 못했습니다.${outcome.reason ? ` (${outcome.reason})` : ''}`);
       }
-      return { ok: true, canceled: false, sheets: layout.sheets.length, pages: indices.length };
+      return { ok: true, canceled: false, sheets: printedSheets, pages: indices.length };
     } finally {
       if (printWin && !printWin.isDestroyed()) printWin.destroy();
       try {

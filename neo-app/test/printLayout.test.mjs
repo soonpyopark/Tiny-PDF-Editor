@@ -7,6 +7,7 @@ import {
   nearestPaperId,
   normalizePrintOptions,
   parsePageRange,
+  printPageRanges,
   renderZoomFor,
 } from '../shared/printLayout.js';
 
@@ -19,6 +20,23 @@ test('범위 글을 0 기반 쪽 번호로 바꾼다', () => {
   assert.deepEqual(parsePageRange('-2', 10).indices, [0, 1]);
   assert.deepEqual(parsePageRange('3,3,1-3', 10).indices, [2, 0, 1]);
   assert.deepEqual(parsePageRange('2 4', 10).indices, [1, 3]);
+});
+
+test('고른 쪽을 시스템 인쇄 범위로 바꾼다', () => {
+  assert.equal(printPageRanges([0, 1, 2, 3, 4], 5, 1), null);
+  assert.deepEqual(printPageRanges([1, 2, 3], 10, 1), [{ from: 1, to: 3 }]);
+  assert.deepEqual(printPageRanges([0, 2, 3, 8], 10, 1), [
+    { from: 0, to: 0 },
+    { from: 2, to: 3 },
+    { from: 8, to: 8 },
+  ]);
+  assert.deepEqual(printPageRanges([1], 10, 4), [{ from: 0, to: 0 }]);
+  assert.deepEqual(printPageRanges([1, 5], 10, 4), [{ from: 0, to: 1 }]);
+  assert.deepEqual(printPageRanges([0, 8], 10, 4), [
+    { from: 0, to: 0 },
+    { from: 2, to: 2 },
+  ]);
+  assert.equal(printPageRanges([0, 1, 2, 3, 4, 5, 6, 7], 8, 4), null);
 });
 
 test('잘못된 범위는 이유와 함께 거절한다', () => {

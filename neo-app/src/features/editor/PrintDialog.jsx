@@ -7,15 +7,16 @@ import {
   marginMmOf,
   normalizePrintOptions,
   parsePageRange,
+  printPageRanges,
 } from '../../../shared/printLayout.js';
 
 /**
- * 인쇄 대화상자: 왼쪽 설정, 오른쪽 미리보기 (Chrome 인쇄 창과 같은 구성).
+ * 인쇄 대화상자: 왼쪽에서 배치를 정하고, 오른쪽에서 미리 본다. 출력은 시스템 인쇄 창에서 한다.
  * 미리보기와 실제 인쇄는 같은 배치 계산(shared/printLayout.js)을 쓰므로 보이는 그대로 인쇄된다.
  *
  * - indices: null 이면 문서 전체, 배열이면 썸네일에서 고른 쪽 (0 기반).
- * - 설정은 다음에 열 때도 기억한다.
- * - 프린터·매수·색상·양면은 시스템 인쇄 창에서 정한다.
+ * - 설정은 다음에 열 때도 기억한다 (프린터 이름 포함).
+ * - 매수·색상·양면은 시스템 인쇄 창에서 정한다.
  */
 
 const STORAGE_KEY = 'tinypdfneo.printOptions';
@@ -99,6 +100,8 @@ function Row({ label, children }) {
  */
 export default function PrintDialog({ open, api, pageCount, pageIndex, pageSizes, indices, onClose, onPrinted }) {
   const [options, setOptions] = useState(() => loadSaved());
+  const [printers, setPrinters] = useState(/** @type {{ name: string, displayName: string, isDefault: boolean }[]} */ ([]));
+  const [printersLoaded, setPrintersLoaded] = useState(false);
   const [rangeMode, setRangeMode] = useState('all');
   const [rangeText, setRangeText] = useState('');
   const [sheetNo, setSheetNo] = useState(0);
@@ -128,9 +131,10 @@ export default function PrintDialog({ open, api, pageCount, pageIndex, pageSizes
   }, [open]);
   const selection = Array.isArray(indices) && indices.length ? indices : null;
 
-  // 열 때마다 처음 상태로: 범위·미리보기를 비운다.
+  // 열 때마다 처음 상태로: 범위·미리보기를 비우고 프린터 목록을 새로 읽는다.
   useEffect(() => {
     if (!open) return undefined;
+    let cancelled = false;
     previewCache.current = new Map();
     setPreviews({});
     setSheetNo(0);
@@ -138,7 +142,27 @@ export default function PrintDialog({ open, api, pageCount, pageIndex, pageSizes
     setPrinting(false);
     setRangeMode(selection ? 'selection' : 'all');
     setRangeText('');
-    return undefined;
+    setPrintersLoaded(false);
+    apiRef.current('pdf.printers')
+      .then((result) => {
+        if (cancelled) return;
+        const list = Array.isArray(result?.printers) ? result.printers : [];
+        setPrinters(list);
+        setOptions((prev) => {
+          if (prev.printer && list.some((p) => p.name === prev.printer)) return prev;
+          const fallback = list.find((p) => p.isDefault) ?? list[0];
+          return normalizePrintOptions({ ...prev, printer: fallback ? fallback.name : '' });
+        });
+      })
+      .catch(() => {
+        if (!cancelled) setPrinters([]);
+      })
+      .finally(() => {
+        if (!cancelled) setPrintersLoaded(true);
+      });
+    return () => {
+      cancelled = true;
+    };
     // selection 은 열린 순간의 값만 쓴다.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
@@ -152,13 +176,22 @@ export default function PrintDialog({ open, api, pageCount, pageIndex, pageSizes
     return { indices: Array.from({ length: pageCount }, (_, i) => i), error: '' };
   }, [rangeMode, rangeText, selection, pageIndex, pageCount]);
 
-  const layout = useMemo(
-    () => layoutSheets(range.indices.map((i) => pageSizes[i] ?? [595.28, 841.89]), options),
-    [range.indices, pageSizes, options],
-  );
-  const sheetCount = layout.sheets.length;
+  const layout = useMemo(() => {
+    const sizes = Array.from({ length: pageCount }, (_, i) => pageSizes[i] ?? [595.28, 841.89]);
+    return layoutSheets(sizes, options);
+  }, [pageCount, pageSizes, options]);
+  const previewSheets = useMemo(() => {
+    const ranges = printPageRanges(range.indices, pageCount, options.perSheet);
+    if (!ranges) return layout.sheets;
+    const wanted = new Set();
+    for (const rangeItem of ranges) {
+      for (let sheetIndex = rangeItem.from; sheetIndex <= rangeItem.to; sheetIndex += 1) wanted.add(sheetIndex);
+    }
+    return layout.sheets.filter((_, sheetIndex) => wanted.has(sheetIndex));
+  }, [layout.sheets, range.indices, pageCount, options.perSheet]);
+  const sheetCount = previewSheets.length;
   const safeSheetNo = Math.min(sheetNo, Math.max(0, sheetCount - 1));
-  const sheet = layout.sheets[safeSheetNo];
+  const sheet = previewSheets[safeSheetNo];
 
   useEffect(() => {
     if (sheetNo !== safeSheetNo) setSheetNo(safeSheetNo);
@@ -168,7 +201,7 @@ export default function PrintDialog({ open, api, pageCount, pageIndex, pageSizes
   useEffect(() => {
     if (!open || !sheet) return undefined;
     let cancelled = false;
-    const wanted = sheet.cells.map((c) => range.indices[c.i]).filter((i) => !previewCache.current.has(i));
+    const wanted = sheet.cells.map((c) => c.i).filter((i) => !previewCache.current.has(i));
     (async () => {
       for (const index of wanted) {
         if (cancelled) return;
@@ -185,7 +218,7 @@ export default function PrintDialog({ open, api, pageCount, pageIndex, pageSizes
     return () => {
       cancelled = true;
     };
-  }, [open, sheet, range.indices]);
+  }, [open, sheet]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -204,7 +237,8 @@ export default function PrintDialog({ open, api, pageCount, pageIndex, pageSizes
   const set = (patch) => setOptions((prev) => normalizePrintOptions({ ...prev, ...patch }));
   const [sheetW, sheetH] = layout.sheetMm;
   const pxPerMm = Math.max(0.2, Math.min((box.w - 8) / sheetW, (box.h - 8) / sheetH));
-  const canPrint = !printing && !range.error && range.indices.length > 0;
+  const noPrinter = !options.printer;
+  const canPrint = !printing && !range.error && range.indices.length > 0 && !noPrinter;
   const firstScale = sheet?.cells[0]?.scale;
   const scaleNote =
     sheet && sheet.cells.length === 1 && Number.isFinite(firstScale)
@@ -247,6 +281,26 @@ export default function PrintDialog({ open, api, pageCount, pageIndex, pageSizes
         <div className="flex min-h-0 gap-0" style={{ height: 'min(600px, calc(100vh - 160px))' }}>
           {/* 왼쪽: 설정 */}
           <div className="flex w-[330px] shrink-0 flex-col gap-3 overflow-y-auto border-r border-slate-200 px-5 py-4">
+            <Row label="프린터">
+              <select
+                className={fieldClass}
+                value={options.printer}
+                disabled={printing}
+                data-print="printer"
+                onChange={(e) => set({ printer: e.target.value })}
+              >
+                {!printers.length ? (
+                  <option value="">{printersLoaded ? '사용할 수 있는 프린터가 없습니다' : '프린터를 찾는 중…'}</option>
+                ) : null}
+                {printers.map((p) => (
+                  <option key={p.name} value={p.name}>
+                    {p.displayName}
+                    {p.isDefault ? ' (기본)' : ''}
+                  </option>
+                ))}
+              </select>
+            </Row>
+
             <Row label="인쇄할 쪽">
               <div className="flex flex-col gap-1.5 text-sm text-slate-700">
                 <label className="flex items-center gap-2">
@@ -366,7 +420,7 @@ export default function PrintDialog({ open, api, pageCount, pageIndex, pageSizes
             </Row>
 
             <p className="m-0 text-xs leading-relaxed text-slate-500">
-              인쇄를 누르면 시스템 인쇄 창이 열립니다. 프린터, 매수, 색상, 양면은 그 창에서 정합니다.
+              이 창에서 고른 프린터와 쪽은 시스템 인쇄 창으로 넘어갑니다. 모아찍기를 쓰면 쪽 범위는 장 번호입니다. 용지, 방향, 모아찍기, 크기, 여백은 인쇄 결과에 들어갑니다. 매수, 색상, 양면은 시스템 인쇄 창에서 정합니다.
             </p>
           </div>
 
@@ -406,7 +460,7 @@ export default function PrintDialog({ open, api, pageCount, pageIndex, pageSizes
                   style={{ width: sheetW * pxPerMm, height: sheetH * pxPerMm }}
                 >
                   {sheet.cells.map((c) => {
-                    const pageNo = range.indices[c.i];
+                    const pageNo = c.i;
                     const url = previews[pageNo];
                     return (
                       <div
@@ -472,14 +526,14 @@ export default function PrintDialog({ open, api, pageCount, pageIndex, pageSizes
 
         <div className="flex items-center justify-between gap-3 border-t border-slate-200 px-5 py-3">
           <span className="min-w-0 flex-1 truncate text-sm text-red-600" role="alert" data-print="error">
-            {error}
+            {error || (noPrinter && printersLoaded ? '프린터를 선택해 주세요.' : '')}
           </span>
           <div className="flex gap-2">
             <button type="button" className={btnGhost} disabled={printing} data-print="cancel" onClick={onClose}>
               취소
             </button>
             <button type="button" className={btnPrimary} disabled={!canPrint} data-print="submit" onClick={() => void submit()}>
-              {printing ? '인쇄 중…' : '인쇄'}
+              {printing ? '여는 중…' : '시스템 인쇄창 열기'}
             </button>
           </div>
         </div>

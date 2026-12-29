@@ -252,6 +252,43 @@ export function layoutSheets(pagesPt, rawOptions) {
   };
 }
 
+/**
+ * 고른 쪽을 시스템 인쇄 창의 쪽 범위로 바꾼다.
+ * 모아찍기가 1이면 원본 쪽 번호, 여러 쪽이면 그 쪽이 들어 있는 장 번호다.
+ * 인쇄할 장이 문서 전체이면 null 을 돌려 범위를 따로 넘기지 않는다.
+ * @param {number[]} selected 0 기반 쪽 번호
+ * @param {number} pageCount
+ * @param {number} perSheet
+ * @returns {{ from: number, to: number }[] | null}
+ */
+export function printPageRanges(selected, pageCount, perSheet) {
+  const count = Math.max(0, Number(pageCount) || 0);
+  const per = PER_SHEET_CHOICES.includes(Number(perSheet)) ? Number(perSheet) : 1;
+  const sheetCount = count > 0 ? Math.ceil(count / per) : 0;
+  const sheets = new Set();
+  for (const raw of Array.isArray(selected) ? selected : []) {
+    const index = Number(raw);
+    if (Number.isInteger(index) && index >= 0 && index < count) sheets.add(Math.floor(index / per));
+  }
+  const ordered = [...sheets].sort((a, b) => a - b);
+  if (!ordered.length || sheetCount === 0) return [];
+  if (ordered.length === sheetCount) return null;
+  const ranges = [];
+  let from = ordered[0];
+  let to = ordered[0];
+  for (let i = 1; i < ordered.length; i += 1) {
+    if (ordered[i] === to + 1) {
+      to = ordered[i];
+      continue;
+    }
+    ranges.push({ from, to });
+    from = ordered[i];
+    to = ordered[i];
+  }
+  ranges.push({ from, to });
+  return ranges;
+}
+
 /** 렌더링할 해상도(dpi)에서 한 쪽을 그릴 때의 확대 배율. */
 export function renderZoomFor(cellInfo, pagePt, dpi) {
   const pixelsWide = (cellInfo.img.w / 25.4) * dpi;
