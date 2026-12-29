@@ -11,13 +11,7 @@ import readline from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { app, BrowserWindow, ClipboardItem, clipboard, dialog, nativeImage, shell } from 'electron';
 import { ApiError, currentWindowId, defineApi } from '../api/registry.js';
-import {
-  buildPrintHtml,
-  dpiForSheets,
-  layoutSheets,
-  normalizePrintOptions,
-  renderZoomFor,
-} from '../../shared/printLayout.js';
+import { layoutSheets, normalizePrintOptions } from '../../shared/printLayout.js';
 import {
   disablePrinter,
   enablePrinter,
@@ -92,6 +86,35 @@ const SLOW_OPS = new Set([
 
 function ownerWindow() {
   return BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+}
+
+/** Chromium PDF 뷰어가 준비되기 전 printToPDF 는 Skia 빈 쪽을 낸다. 준비되면 PDFium 결과가 나온다. */
+function pdfViewerPrintState(buffer) {
+  const text = Buffer.from(buffer).toString('latin1');
+  const countMatch = /\/Count\s+(\d+)/.exec(text);
+  return {
+    ready: text.includes('PDFium'),
+    pages: countMatch ? Number(countMatch[1]) : 0,
+  };
+}
+
+async function waitForPdfPrintReady(win, expectedPages) {
+  const started = Date.now();
+  while (Date.now() - started < 12000) {
+    try {
+      const pdf = await win.webContents.printToPDF({
+        printBackground: true,
+        preferCSSPageSize: true,
+        margins: { marginType: 'none' },
+      });
+      const state = pdfViewerPrintState(pdf);
+      if (state.ready && state.pages === expectedPages) return;
+    } catch {
+      /* 뷰어가 아직 인쇄를 받지 못하면 잠시 뒤 다시 본다 */
+    }
+    await new Promise((resolve) => setTimeout(resolve, 60));
+  }
+  throw new ApiError('인쇄용 PDF를 열지 못했습니다.');
 }
 
 function setHwpxSourcePath(filePath) {
@@ -1995,11 +2018,10 @@ export function register() {
     };
   });
 
-  // 대화상자에서 고른 설정대로 인쇄한다. 쪽을 높은 해상도로 그려 HTML 로 묶고, Chromium 이 프린터로 보낸다.
-  // (Electron 은 PDF 뷰어 창을 그대로 인쇄하지 못해 — 빈 쪽이 나온다 — 그림 HTML 방식을 쓴다.)
+  // 미리보기 배치를 임시 PDF 에 담고, 그 PDF 를 시스템 인쇄 창으로 보낸다.
+  // 프린터·매수·색상·양면은 시스템 창에서 고른다. 원본 문서는 바꾸지 않는다.
   defineApi('pdf.printRun', 'user', async (body) => {
     const options = normalizePrintOptions(body?.options);
-    if (!options.printer) throw new ApiError('프린터를 선택해 주세요.');
 
     const sizes = (await engineOp({ op: 'pageSizes' })).sizes ?? [];
     const requested = Array.isArray(body?.indices) ? body.indices.map(Number) : sizes.map((_, i) => i);
@@ -2007,42 +2029,34 @@ export function register() {
     if (!indices.length) throw new ApiError('인쇄할 쪽이 없습니다.');
 
     const layout = layoutSheets(indices.map((i) => sizes[i]), options);
-    const dpi = dpiForSheets(layout.sheets.length);
-    const cellByPosition = new Map();
-    for (const sheet of layout.sheets) for (const cell of sheet.cells) cellByPosition.set(cell.i, cell);
 
     const work = fs.mkdtempSync(path.join(os.tmpdir(), 'tiny-neo-print-'));
     let printWin = null;
     try {
-      const imageUrls = [];
-      for (let position = 0; position < indices.length; position += 1) {
-        const cell = cellByPosition.get(position);
-        const written = await engineOp({
-          op: 'printPage',
-          index: indices[position],
-          zoom: renderZoomFor(cell, sizes[indices[position]], dpi),
-          path: path.join(work, `page-${position}`),
-          gray: false,
-        });
-        imageUrls.push(pathToFileURL(written.path).href);
-      }
-      const htmlPath = path.join(work, 'print.html');
-      fs.writeFileSync(htmlPath, buildPrintHtml(layout, imageUrls), 'utf8');
+      const pdfPath = path.join(work, 'print.pdf');
+      await engineOp({
+        op: 'printPdf',
+        path: pdfPath,
+        indices,
+        sheetMm: layout.sheetMm,
+        sheets: layout.sheets,
+      });
 
       printWin = new BrowserWindow({
         show: false,
-        webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+        width: 900,
+        height: 1200,
+        webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, plugins: true },
       });
-      await printWin.loadFile(htmlPath);
-      await printWin.webContents.executeJavaScript(
-        "Promise.all([...document.images].map((img) => img.complete ? 1 : new Promise((done) => { img.onload = img.onerror = done; })))",
-      );
+      await printWin.loadURL(pathToFileURL(pdfPath).href);
+      // PDF 뷰어는 문서 요소를 페이지에 드러내지 않고, 연 직후 인쇄하면 빈 쪽이 나온다.
+      // 숨긴 창은 화면 캡처도 되지 않으므로, 쪽 수가 맞는 PDF 가 나올 때까지 짧게 다시 본다.
+      await waitForPdfPrintReady(printWin, layout.sheets.length);
 
-      // 매수·색상·양면은 시스템 인쇄 창에서 고른다. 배치(용지·방향)만 이 창의 결과를 넘긴다.
+      // 용지·방향은 임시 PDF 와 미리보기가 이미 맞춰 두었다. 프린터는 시스템 창이 고른다.
       const printOptions = {
         silent: false,
         printBackground: true,
-        deviceName: options.printer,
         landscape: layout.electron.landscape,
         pageSize: layout.electron.pageSize,
         margins: { marginType: 'none' },

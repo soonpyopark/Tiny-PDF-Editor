@@ -405,7 +405,7 @@ export default function DocumentTabs() {
             type="button"
             title="새 탭"
             aria-label="새 탭"
-            className="mb-1 inline-flex h-7 w-7 shrink-0 self-center items-center justify-center rounded text-slate-500 hover:bg-slate-200 hover:text-slate-800"
+            className="mb-[2.5px] inline-flex h-7 w-7 shrink-0 items-center justify-center rounded text-slate-500 hover:bg-slate-200 hover:text-slate-800"
             onClick={openBlankTab}
           >
             <svg viewBox="0 0 12 12" className="h-3 w-3" aria-hidden="true">

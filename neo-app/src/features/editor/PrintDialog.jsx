@@ -14,8 +14,8 @@ import {
  * 미리보기와 실제 인쇄는 같은 배치 계산(shared/printLayout.js)을 쓰므로 보이는 그대로 인쇄된다.
  *
  * - indices: null 이면 문서 전체, 배열이면 썸네일에서 고른 쪽 (0 기반).
- * - 설정은 다음에 열 때도 기억한다 (프린터 이름 포함).
- * - 매수·색상·양면은 시스템 인쇄 창에서 정한다.
+ * - 설정은 다음에 열 때도 기억한다.
+ * - 프린터·매수·색상·양면은 시스템 인쇄 창에서 정한다.
  */
 
 const STORAGE_KEY = 'tinypdfneo.printOptions';
@@ -99,8 +99,6 @@ function Row({ label, children }) {
  */
 export default function PrintDialog({ open, api, pageCount, pageIndex, pageSizes, indices, onClose, onPrinted }) {
   const [options, setOptions] = useState(() => loadSaved());
-  const [printers, setPrinters] = useState(/** @type {{ name: string, displayName: string, isDefault: boolean }[]} */ ([]));
-  const [printersLoaded, setPrintersLoaded] = useState(false);
   const [rangeMode, setRangeMode] = useState('all');
   const [rangeText, setRangeText] = useState('');
   const [sheetNo, setSheetNo] = useState(0);
@@ -130,10 +128,9 @@ export default function PrintDialog({ open, api, pageCount, pageIndex, pageSizes
   }, [open]);
   const selection = Array.isArray(indices) && indices.length ? indices : null;
 
-  // 열 때마다 처음 상태로: 범위·미리보기를 비우고 프린터 목록을 새로 읽는다.
+  // 열 때마다 처음 상태로: 범위·미리보기를 비운다.
   useEffect(() => {
     if (!open) return undefined;
-    let cancelled = false;
     previewCache.current = new Map();
     setPreviews({});
     setSheetNo(0);
@@ -141,27 +138,7 @@ export default function PrintDialog({ open, api, pageCount, pageIndex, pageSizes
     setPrinting(false);
     setRangeMode(selection ? 'selection' : 'all');
     setRangeText('');
-    setPrintersLoaded(false);
-    apiRef.current('pdf.printers')
-      .then((result) => {
-        if (cancelled) return;
-        const list = Array.isArray(result?.printers) ? result.printers : [];
-        setPrinters(list);
-        setOptions((prev) => {
-          if (prev.printer && list.some((p) => p.name === prev.printer)) return prev;
-          const fallback = list.find((p) => p.isDefault) ?? list[0];
-          return { ...prev, printer: fallback ? fallback.name : '' };
-        });
-      })
-      .catch(() => {
-        if (!cancelled) setPrinters([]);
-      })
-      .finally(() => {
-        if (!cancelled) setPrintersLoaded(true);
-      });
-    return () => {
-      cancelled = true;
-    };
+    return undefined;
     // selection 은 열린 순간의 값만 쓴다.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
@@ -227,8 +204,7 @@ export default function PrintDialog({ open, api, pageCount, pageIndex, pageSizes
   const set = (patch) => setOptions((prev) => normalizePrintOptions({ ...prev, ...patch }));
   const [sheetW, sheetH] = layout.sheetMm;
   const pxPerMm = Math.max(0.2, Math.min((box.w - 8) / sheetW, (box.h - 8) / sheetH));
-  const noPrinter = !options.printer;
-  const canPrint = !printing && !range.error && range.indices.length > 0 && !noPrinter;
+  const canPrint = !printing && !range.error && range.indices.length > 0;
   const firstScale = sheet?.cells[0]?.scale;
   const scaleNote =
     sheet && sheet.cells.length === 1 && Number.isFinite(firstScale)
@@ -271,26 +247,6 @@ export default function PrintDialog({ open, api, pageCount, pageIndex, pageSizes
         <div className="flex min-h-0 gap-0" style={{ height: 'min(600px, calc(100vh - 160px))' }}>
           {/* 왼쪽: 설정 */}
           <div className="flex w-[330px] shrink-0 flex-col gap-3 overflow-y-auto border-r border-slate-200 px-5 py-4">
-            <Row label="프린터">
-              <select
-                className={fieldClass}
-                value={options.printer}
-                disabled={printing}
-                data-print="printer"
-                onChange={(e) => set({ printer: e.target.value })}
-              >
-                {!printers.length ? (
-                  <option value="">{printersLoaded ? '사용할 수 있는 프린터가 없습니다' : '프린터를 찾는 중…'}</option>
-                ) : null}
-                {printers.map((p) => (
-                  <option key={p.name} value={p.name}>
-                    {p.displayName}
-                    {p.isDefault ? ' (기본)' : ''}
-                  </option>
-                ))}
-              </select>
-            </Row>
-
             <Row label="인쇄할 쪽">
               <div className="flex flex-col gap-1.5 text-sm text-slate-700">
                 <label className="flex items-center gap-2">
@@ -346,7 +302,7 @@ export default function PrintDialog({ open, api, pageCount, pageIndex, pageSizes
               </Row>
             </div>
 
-            <Row label="한 장에 모을 쪽 수">
+            <Row label="모아찍기">
               <select className={fieldClass} value={options.perSheet} data-print="perSheet" onChange={(e) => set({ perSheet: e.target.value })}>
                 {PER_SHEET_CHOICES.map((n) => (
                   <option key={n} value={n}>
@@ -410,7 +366,7 @@ export default function PrintDialog({ open, api, pageCount, pageIndex, pageSizes
             </Row>
 
             <p className="m-0 text-xs leading-relaxed text-slate-500">
-              인쇄를 누르면 시스템 인쇄 창이 열립니다. 매수, 색상, 양면은 그 창에서 정합니다.
+              인쇄를 누르면 시스템 인쇄 창이 열립니다. 프린터, 매수, 색상, 양면은 그 창에서 정합니다.
             </p>
           </div>
 
@@ -516,7 +472,7 @@ export default function PrintDialog({ open, api, pageCount, pageIndex, pageSizes
 
         <div className="flex items-center justify-between gap-3 border-t border-slate-200 px-5 py-3">
           <span className="min-w-0 flex-1 truncate text-sm text-red-600" role="alert" data-print="error">
-            {error || (noPrinter && printersLoaded ? '프린터를 선택해 주세요.' : '')}
+            {error}
           </span>
           <div className="flex gap-2">
             <button type="button" className={btnGhost} disabled={printing} data-print="cancel" onClick={onClose}>

@@ -34,6 +34,7 @@ from pdf_editor.document import (
     configure_mupdf_messages,
 )
 from pdf_editor.page_numbers import PageNumberOptions
+from pdf_editor.print_compose import write_print_pdf
 from pdf_editor.signature_stamp import (
     SignatureStampHit,
     StampPlacementMemory,
@@ -636,6 +637,23 @@ def _handle(doc: PdfDocument, opened: bool, req: dict) -> tuple[bool, dict]:
         finally:
             pix = None
         _trim_store()
+        return opened, result
+    if op == "printPdf":
+        # 미리보기와 같은 배치의 임시 PDF. 원본 문서는 바꾸지 않는다.
+        _require_open(opened)
+        target = Path(str(req.get("path") or ""))
+        if not str(target) or not target.parent.is_dir():
+            raise ValueError("인쇄용 PDF 를 쓸 폴더가 올바르지 않습니다.")
+        raw_indices = req.get("indices")
+        if not isinstance(raw_indices, list) or not raw_indices:
+            raise ValueError("인쇄할 쪽이 없습니다.")
+        result = write_print_pdf(
+            doc._doc,
+            target,
+            raw_indices,
+            req.get("sheetMm"),
+            req.get("sheets"),
+        )
         return opened, result
     if op == "markups":
         if not opened:
