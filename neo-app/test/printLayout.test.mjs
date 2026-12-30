@@ -131,6 +131,16 @@ test('크기 방식: 실제 크기, 큰 쪽만 축소, 사용자 지정', () => 
   assert.equal(custom.sheets[0].cells[0].scale, 0.5);
 });
 
+test('고른 쪽만 모아찍기 장에 올린다', () => {
+  const pages = Array.from({ length: 10 }, () => A4);
+  const two = layoutSheets(pages, { perSheet: 2 }, [0, 1, 2, 3, 4]);
+  assert.deepEqual(two.sheets.map((sheet) => sheet.cells.map((cell) => cell.i)), [[0, 1], [2, 3], [4]]);
+  const four = layoutSheets(pages, { perSheet: 4 }, [0, 1, 2, 3, 4]);
+  assert.deepEqual(four.sheets.map((sheet) => sheet.cells.map((cell) => cell.i)), [[0, 1, 2, 3], [4]]);
+  const skipped = layoutSheets(pages, { perSheet: 2 }, [4, 0, 0]);
+  assert.deepEqual(skipped.sheets.map((sheet) => sheet.cells.map((cell) => cell.i)), [[0, 4]]);
+});
+
 test('한 장에 여러 쪽: 2·4·6·9', () => {
   const pages = Array.from({ length: 5 }, () => A4);
   const two = layoutSheets(pages, { perSheet: 2 });

@@ -8,7 +8,6 @@ import {
   marginMmOf,
   normalizePrintOptions,
   parsePageRange,
-  printPageRanges,
 } from '../../../shared/printLayout.js';
 
 /**
@@ -179,17 +178,9 @@ export default function PrintDialog({ open, api, pageCount, pageIndex, pageSizes
 
   const layout = useMemo(() => {
     const sizes = Array.from({ length: pageCount }, (_, i) => pageSizes[i] ?? [595.28, 841.89]);
-    return layoutSheets(sizes, options);
-  }, [pageCount, pageSizes, options]);
-  const previewSheets = useMemo(() => {
-    const ranges = printPageRanges(range.indices, pageCount, options.perSheet);
-    if (!ranges) return layout.sheets;
-    const wanted = new Set();
-    for (const rangeItem of ranges) {
-      for (let sheetIndex = rangeItem.from; sheetIndex <= rangeItem.to; sheetIndex += 1) wanted.add(sheetIndex);
-    }
-    return layout.sheets.filter((_, sheetIndex) => wanted.has(sheetIndex));
-  }, [layout.sheets, range.indices, pageCount, options.perSheet]);
+    return layoutSheets(sizes, options, range.indices);
+  }, [pageCount, pageSizes, options, range.indices]);
+  const previewSheets = layout.sheets;
   const sheetCount = previewSheets.length;
   const safeSheetNo = Math.min(sheetNo, Math.max(0, sheetCount - 1));
   const sheet = previewSheets[safeSheetNo];

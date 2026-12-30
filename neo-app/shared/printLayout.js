@@ -166,10 +166,11 @@ function gridFor(perSheet, landscape) {
 const round2 = (v) => Math.round(v * 100) / 100;
 
 /**
- * @param {number[][]} pagesPt 인쇄할 쪽의 [너비, 높이] (pt), 인쇄 순서대로
+ * @param {number[][]} pagesPt 문서 쪽의 [너비, 높이] (pt)
  * @param {Partial<PrintOptions>} rawOptions
+ * @param {number[] | null} [selectedIndices] 인쇄할 0 기반 쪽. 없으면 문서 전체. 고른 쪽만 모아 붙이고, 같은 장의 고르지 않은 쪽은 넣지 않는다.
  */
-export function layoutSheets(pagesPt, rawOptions) {
+export function layoutSheets(pagesPt, rawOptions, selectedIndices = null) {
   const options = normalizePrintOptions(rawOptions);
   const pages = Array.isArray(pagesPt) ? pagesPt : [];
   const first = pages[0] ?? [595, 842];
@@ -194,12 +195,26 @@ export function layoutSheets(pagesPt, rawOptions) {
   const cellW = (areaW - gap * (cols - 1)) / cols;
   const cellH = (areaH - gap * (rows - 1)) / rows;
 
+  const order = [];
+  if (selectedIndices == null) {
+    for (let i = 0; i < pages.length; i += 1) order.push(i);
+  } else {
+    const seen = new Set();
+    for (const raw of Array.isArray(selectedIndices) ? selectedIndices : []) {
+      const index = Number(raw);
+      if (!Number.isInteger(index) || index < 0 || index >= pages.length || seen.has(index)) continue;
+      seen.add(index);
+      order.push(index);
+    }
+    order.sort((a, b) => a - b);
+  }
+
   const sheets = [];
-  for (let start = 0; start < pages.length; start += options.perSheet) {
+  for (let start = 0; start < order.length; start += options.perSheet) {
     const cells = [];
     for (let slot = 0; slot < options.perSheet; slot += 1) {
-      const i = start + slot;
-      if (i >= pages.length) break;
+      const i = order[start + slot];
+      if (i == null) break;
       const col = slot % cols;
       const row = Math.floor(slot / cols);
       const cellX = margin + col * (cellW + gap);

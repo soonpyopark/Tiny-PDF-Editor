@@ -1,7 +1,7 @@
 {
   "name": "tiny-pdf-editor-neo-app",
   "productName": "Tiny PDF Editor - NEO",
-  "version": "1.0.3-6",
+  "version": "1.0.3-7",
   "description": "Tiny PDF Editor NEO: Electron + React UI over a bundled Python PDF engine, with a virtual PDF printer.",
   "main": "main.js",
   "type": "module",
@@ -48,7 +48,7 @@
   },
   "dependencies": {
     "jszip": "^3.10.2",
-    "kordoc": "^4.26.30",
+    "kordoc": "^4.26.31",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

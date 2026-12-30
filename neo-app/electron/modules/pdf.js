@@ -11,7 +11,7 @@ import readline from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { app, BrowserWindow, ClipboardItem, clipboard, dialog, nativeImage, shell } from 'electron';
 import { ApiError, currentWindowId, defineApi } from '../api/registry.js';
-import { layoutSheets, normalizePrintOptions, printPageRanges } from '../../shared/printLayout.js';
+import { layoutSheets, normalizePrintOptions } from '../../shared/printLayout.js';
 import {
   disablePrinter,
   enablePrinter,
@@ -2176,13 +2176,9 @@ export function register() {
     if (!indices.length) throw new ApiError('인쇄할 쪽이 없습니다.');
 
     const allIndices = sizes.map((_, i) => i);
-    const layout = layoutSheets(sizes, options);
-    const pageRanges = printPageRanges(indices, sizes.length, options.perSheet);
-    const sheets = pageRanges
-      ? layout.sheets.filter((_, sheetIndex) =>
-          pageRanges.some((range) => sheetIndex >= range.from && sheetIndex <= range.to),
-        )
-      : layout.sheets;
+    // 고른 쪽만 장에 올린다. 모아찍기에서 같은 장에 있던 고르지 않은 쪽은 인쇄하지 않는다.
+    const layout = layoutSheets(sizes, options, indices);
+    const sheets = layout.sheets;
     if (!sheets.length) throw new ApiError('인쇄할 쪽이 없습니다.');
 
     const work = fs.mkdtempSync(path.join(os.tmpdir(), 'tiny-neo-print-'));
