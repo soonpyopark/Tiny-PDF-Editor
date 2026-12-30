@@ -12,7 +12,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { app, BrowserWindow, ClipboardItem, clipboard, dialog, nativeImage, shell } from 'electron';
 import { ApiError, currentWindowId, defineApi } from '../api/registry.js';
 import { layoutSheets, normalizePrintOptions, printPageRanges } from '../../shared/printLayout.js';
-import { formatPrintRangeText, prefillWindowsPrintDialog } from '../print/prefillPrintRange.mjs';
 import {
   disablePrinter,
   enablePrinter,
@@ -87,6 +86,123 @@ const SLOW_OPS = new Set([
 
 function ownerWindow() {
   return BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+}
+
+function powershellExe() {
+  const root = process.env.SystemRoot || 'C:\\Windows';
+  return path.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+}
+
+function runPowershell(script, env = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(
+      powershellExe(),
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script],
+      { windowsHide: true, env: { ...process.env, ...env } },
+    );
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk;
+    });
+    child.once('error', reject);
+    child.once('close', (code) => {
+      if (code === 0) resolve(String(stdout));
+      else reject(new Error(String(stderr || stdout || `powershell ${code}`)));
+    });
+  });
+}
+
+function spawnPrintUi(flag, printerName) {
+  return new Promise((resolve, reject) => {
+    const child = spawn('rundll32.exe', ['printui.dll,PrintUIEntry', flag, '/n', printerName], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: false,
+    });
+    child.once('error', reject);
+    child.once('spawn', () => {
+      child.unref();
+      resolve(child.pid);
+    });
+  });
+}
+
+async function waitForPrinterSettingsWindow(printerName, timeoutMs) {
+  const script = `
+$ErrorActionPreference = 'Stop'
+Add-Type @"
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public class TinyPrinterWindow {
+  public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc lpEnumFunc, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+  public static bool HasTitle(string printer) {
+    bool found = false;
+    EnumWindows((h, l) => {
+      if (!IsWindowVisible(h)) return true;
+      var title = new StringBuilder(512);
+      GetWindowText(h, title, 512);
+      var text = title.ToString();
+      if (text.IndexOf(printer, StringComparison.OrdinalIgnoreCase) < 0) return true;
+      if (text.IndexOf("인쇄 기본 설정", StringComparison.OrdinalIgnoreCase) >= 0
+          || text.IndexOf("속성", StringComparison.OrdinalIgnoreCase) >= 0
+          || text.IndexOf("Printing Preferences", StringComparison.OrdinalIgnoreCase) >= 0
+          || text.IndexOf("Properties", StringComparison.OrdinalIgnoreCase) >= 0) found = true;
+      return true;
+    }, IntPtr.Zero);
+    return found;
+  }
+}
+"@
+$printer = [string]$env:TINY_PRINT_PRINTER
+$deadline = [DateTime]::UtcNow.AddMilliseconds([int]$env:TINY_PRINT_WAIT_MS)
+while ([DateTime]::UtcNow -lt $deadline) {
+  if ([TinyPrinterWindow]::HasTitle($printer)) { Write-Output 'yes'; exit 0 }
+  Start-Sleep -Milliseconds 200
+}
+Write-Output 'no'
+`;
+  const out = await runPowershell(script, {
+    TINY_PRINT_PRINTER: printerName,
+    TINY_PRINT_WAIT_MS: String(timeoutMs),
+  });
+  return /^\s*yes\s*$/i.test(out);
+}
+
+async function stopPrintUi(printerName, flag) {
+  const script = `
+$printer = [string]$env:TINY_PRINT_PRINTER
+$flag = [string]$env:TINY_PRINT_FLAG
+Get-CimInstance Win32_Process -Filter "Name='rundll32.exe'" | Where-Object {
+  $_.CommandLine -and $_.CommandLine.Contains('PrintUIEntry') -and $_.CommandLine.Contains($flag) -and $_.CommandLine.Contains($printer)
+} | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+`;
+  try {
+    await runPowershell(script, { TINY_PRINT_PRINTER: printerName, TINY_PRINT_FLAG: flag });
+  } catch {
+    /* 기본 설정 창이 이미 닫혔으면 속성 창을 연다 */
+  }
+}
+
+/** 프린터 기본 설정의 색상. 읽지 못하면 컬러로 둔다. */
+async function printerUsesColor(printerName) {
+  if (process.platform !== 'win32') return true;
+  try {
+    const out = await runPowershell(
+      'Get-PrintConfiguration -PrinterName $env:TINY_PRINT_PRINTER | Select-Object -ExpandProperty Color',
+      { TINY_PRINT_PRINTER: printerName },
+    );
+    return !/^\s*False\s*$/i.test(out);
+  } catch {
+    return true;
+  }
 }
 
 /** Chromium PDF 뷰어가 준비되기 전 printToPDF 는 Skia 빈 쪽을 낸다. 준비되면 PDFium 결과가 나온다. */
@@ -2019,8 +2135,32 @@ export function register() {
     };
   });
 
-  // 문서 전체를 미리보기와 같은 배치의 임시 PDF 로 만들고, 고른 프린터와 쪽 범위를 시스템 인쇄 창에 넘긴다.
-  // 모아찍기를 쓰면 그 범위는 원본 쪽이 아니라 장 번호다. 매수·색상·양면은 시스템 창에서 고른다.
+  defineApi('pdf.printerProperties', 'user', async (body) => {
+    const printer = String(body?.printer ?? '').trim();
+    if (!printer) throw new ApiError('프린터를 선택해 주세요.');
+    const owner = ownerWindow();
+    const printers = owner ? await owner.webContents.getPrintersAsync() : [];
+    const chosen = printers.find((item) => String(item.name) === printer);
+    if (!chosen) throw new ApiError('프린터를 선택해 주세요.');
+
+    if (process.platform === 'win32') {
+      // 인쇄 기본 설정에 색상·양면이 있다. 일부 IPP 프린터는 이 창을 띄우지 않아 속성 창으로 연다.
+      await spawnPrintUi('/e', chosen.name);
+      if (await waitForPrinterSettingsWindow(chosen.name, 2500)) return { ok: true };
+      await stopPrintUi(chosen.name, '/e');
+      await spawnPrintUi('/p', chosen.name);
+      if (await waitForPrinterSettingsWindow(chosen.name, 2500)) return { ok: true };
+      throw new ApiError('프린터 속성을 열지 못했습니다.');
+    }
+    if (process.platform === 'darwin') {
+      await shell.openExternal('x-apple.systempreferences:com.apple.preference.printfax');
+      return { ok: true };
+    }
+    throw new ApiError('이 시스템에서는 프린터 속성을 열 수 없습니다.');
+  });
+
+  // 미리보기와 같은 배치로 고른 장만 임시 PDF 에 담고, 고른 프린터로 바로 보낸다.
+  // 색상·양면은 프린터 속성에서 정한 값을 쓰고, 매수는 이 창의 값을 쓴다.
   // 원본 문서는 바꾸지 않는다.
   defineApi('pdf.printRun', 'user', async (body) => {
     const options = normalizePrintOptions(body?.options);
@@ -2038,9 +2178,12 @@ export function register() {
     const allIndices = sizes.map((_, i) => i);
     const layout = layoutSheets(sizes, options);
     const pageRanges = printPageRanges(indices, sizes.length, options.perSheet);
-    const printedSheets = pageRanges
-      ? pageRanges.reduce((sum, range) => sum + (range.to - range.from + 1), 0)
-      : layout.sheets.length;
+    const sheets = pageRanges
+      ? layout.sheets.filter((_, sheetIndex) =>
+          pageRanges.some((range) => sheetIndex >= range.from && sheetIndex <= range.to),
+        )
+      : layout.sheets;
+    if (!sheets.length) throw new ApiError('인쇄할 쪽이 없습니다.');
 
     const work = fs.mkdtempSync(path.join(os.tmpdir(), 'tiny-neo-print-'));
     let printWin = null;
@@ -2051,7 +2194,7 @@ export function register() {
         path: pdfPath,
         indices: allIndices,
         sheetMm: layout.sheetMm,
-        sheets: layout.sheets,
+        sheets,
       });
 
       printWin = new BrowserWindow({
@@ -2063,34 +2206,31 @@ export function register() {
       await printWin.loadURL(pathToFileURL(pdfPath).href);
       // PDF 뷰어는 문서 요소를 페이지에 드러내지 않고, 연 직후 인쇄하면 빈 쪽이 나온다.
       // 숨긴 창은 화면 캡처도 되지 않으므로, 쪽 수가 맞는 PDF 가 나올 때까지 짧게 다시 본다.
-      await waitForPdfPrintReady(printWin, layout.sheets.length);
+      await waitForPdfPrintReady(printWin, sheets.length);
 
-      // 용지·방향은 임시 PDF 와 미리보기가 이미 맞춰 두었다. 고른 프린터와 쪽은 시스템 창에 넘긴다.
+      // 용지·방향은 임시 PDF 가 이미 맞춰 두었다. 대화상자 없이 고른 프린터로 보낸다.
+      // 색상은 Electron 기본값이 컬러라서, 프린터 속성의 흑백을 그대로 넘긴다.
+      // 양면은 넘기지 않아 프린터 기본값을 쓴다.
       const printOptions = {
-        silent: false,
+        silent: true,
         printBackground: true,
         deviceName: chosen.name,
+        copies: options.copies,
+        collate: options.collate,
+        color: await printerUsesColor(chosen.name),
         landscape: layout.electron.landscape,
         pageSize: layout.electron.pageSize,
         margins: { marginType: 'none' },
       };
-      if (pageRanges) printOptions.pageRanges = pageRanges;
 
-      const outcomePromise = new Promise((resolve) => {
+      const outcome = await new Promise((resolve) => {
         printWin.webContents.print(printOptions, (success, reason) => resolve({ success, reason: String(reason || '') }));
       });
-      // Windows 인쇄 창은 deviceName 과 pageRanges 를 화면에 보여 주지 않으므로, 창이 뜬 뒤 직접 넣는다.
-      prefillWindowsPrintDialog({
-        rangeText: pageRanges ? formatPrintRangeText(pageRanges) : '',
-        printerName: String(chosen.name),
-        printerDisplayName: String(chosen.displayName || chosen.name),
-      });
-      const outcome = await outcomePromise;
       if (!outcome.success) {
-        if (/cancel/i.test(outcome.reason)) return { ok: false, canceled: true, sheets: printedSheets };
+        if (/cancel/i.test(outcome.reason)) return { ok: false, canceled: true, sheets: sheets.length };
         throw new ApiError(`인쇄하지 못했습니다.${outcome.reason ? ` (${outcome.reason})` : ''}`);
       }
-      return { ok: true, canceled: false, sheets: printedSheets, pages: indices.length };
+      return { ok: true, canceled: false, sheets: sheets.length, pages: indices.length };
     } finally {
       if (printWin && !printWin.isDestroyed()) printWin.destroy();
       try {

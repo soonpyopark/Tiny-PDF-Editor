@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  COPIES_MAX,
   DEFAULT_PRINT_OPTIONS,
   PAPER_SIZES,
   PER_SHEET_CHOICES,
@@ -11,12 +12,12 @@ import {
 } from '../../../shared/printLayout.js';
 
 /**
- * 인쇄 대화상자: 왼쪽에서 배치를 정하고, 오른쪽에서 미리 본다. 출력은 시스템 인쇄 창에서 한다.
+ * 인쇄 대화상자: 왼쪽에서 배치를 정하고, 오른쪽에서 미리 본다. 인쇄는 이 창에서 바로 한다.
  * 미리보기와 실제 인쇄는 같은 배치 계산(shared/printLayout.js)을 쓰므로 보이는 그대로 인쇄된다.
  *
  * - indices: null 이면 문서 전체, 배열이면 썸네일에서 고른 쪽 (0 기반).
  * - 설정은 다음에 열 때도 기억한다 (프린터 이름 포함).
- * - 매수·색상·양면은 시스템 인쇄 창에서 정한다.
+ * - 색상·양면은 프린터 속성에서 정한다.
  */
 
 const STORAGE_KEY = 'tinypdfneo.printOptions';
@@ -282,23 +283,50 @@ export default function PrintDialog({ open, api, pageCount, pageIndex, pageSizes
           {/* 왼쪽: 설정 */}
           <div className="flex w-[330px] shrink-0 flex-col gap-3 overflow-y-auto border-r border-slate-200 px-5 py-4">
             <Row label="프린터">
-              <select
-                className={fieldClass}
-                value={options.printer}
-                disabled={printing}
-                data-print="printer"
-                onChange={(e) => set({ printer: e.target.value })}
-              >
-                {!printers.length ? (
-                  <option value="">{printersLoaded ? '사용할 수 있는 프린터가 없습니다' : '프린터를 찾는 중…'}</option>
-                ) : null}
-                {printers.map((p) => (
-                  <option key={p.name} value={p.name}>
-                    {p.displayName}
-                    {p.isDefault ? ' (기본)' : ''}
-                  </option>
-                ))}
-              </select>
+              <div className="flex gap-2">
+                <select
+                  className={fieldClass}
+                  value={options.printer}
+                  disabled={printing}
+                  data-print="printer"
+                  onChange={(e) => set({ printer: e.target.value })}
+                >
+                  {!printers.length ? (
+                    <option value="">{printersLoaded ? '사용할 수 있는 프린터가 없습니다' : '프린터를 찾는 중…'}</option>
+                  ) : null}
+                  {printers.map((p) => (
+                    <option key={p.name} value={p.name}>
+                      {p.displayName}
+                      {p.isDefault ? ' (기본)' : ''}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className="h-8 shrink-0 rounded-md border border-slate-300 px-2 text-sm text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                  disabled={printing || noPrinter}
+                  data-print="printerProperties"
+                  onClick={() => {
+                    setError('');
+                    void api('pdf.printerProperties', { printer: options.printer }).catch((err) => {
+                      setError(err instanceof Error ? err.message : '프린터 속성을 열지 못했습니다.');
+                    });
+                  }}
+                >
+                  프린터 속성
+                </button>
+              </div>
+            </Row>
+
+            <Row label="매수">
+              <NumField
+                min={1}
+                max={COPIES_MAX}
+                className={`${fieldClass} w-24`}
+                value={options.copies}
+                data-print="copies"
+                onCommit={(copies) => set({ copies })}
+              />
             </Row>
 
             <Row label="인쇄할 쪽">
@@ -418,10 +446,6 @@ export default function PrintDialog({ open, api, pageCount, pageIndex, pageSizes
                 ) : null}
               </div>
             </Row>
-
-            <p className="m-0 text-xs leading-relaxed text-slate-500">
-              이 창에서 고른 프린터와 쪽은 시스템 인쇄 창으로 넘어갑니다. 모아찍기를 쓰면 쪽 범위는 장 번호입니다. 용지, 방향, 모아찍기, 크기, 여백은 인쇄 결과에 들어갑니다. 매수, 색상, 양면은 시스템 인쇄 창에서 정합니다.
-            </p>
           </div>
 
           {/* 오른쪽: 미리보기 */}
@@ -533,7 +557,7 @@ export default function PrintDialog({ open, api, pageCount, pageIndex, pageSizes
               취소
             </button>
             <button type="button" className={btnPrimary} disabled={!canPrint} data-print="submit" onClick={() => void submit()}>
-              {printing ? '여는 중…' : '시스템 인쇄창 열기'}
+              {printing ? '인쇄 중…' : '인쇄'}
             </button>
           </div>
         </div>

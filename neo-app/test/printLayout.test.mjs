@@ -22,7 +22,7 @@ test('범위 글을 0 기반 쪽 번호로 바꾼다', () => {
   assert.deepEqual(parsePageRange('2 4', 10).indices, [1, 3]);
 });
 
-test('고른 쪽을 시스템 인쇄 범위로 바꾼다', () => {
+test('고른 쪽을 인쇄할 장 범위로 바꾼다', () => {
   assert.equal(printPageRanges([0, 1, 2, 3, 4], 5, 1), null);
   assert.deepEqual(printPageRanges([1, 2, 3], 10, 1), [{ from: 1, to: 3 }]);
   assert.deepEqual(printPageRanges([0, 2, 3, 8], 10, 1), [
