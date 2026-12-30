@@ -14,6 +14,7 @@
     "prepare:icons": "node scripts/prepare-icons.mjs",
     "build": "npm run prepare:icons && vite build",
     "check:identity": "node scripts/check-identity.mjs",
+    "verify:asar-fallback": "node scripts/verify-asar-fallback.mjs",
     "test": "node --test test/",
     "build:engine": "node scripts/build-engine.mjs",
     "build:release": "node scripts/build-release.mjs",
@@ -92,6 +93,10 @@
       {
         "from": "electron/print",
         "to": "print"
+      },
+      {
+        "from": "resources/asar-fallback",
+        "to": "app"
       }
     ],
     "win": {

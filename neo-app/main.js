@@ -30,6 +30,7 @@ import {
   stopInstanceHeartbeat,
 } from './electron/instanceHeartbeat.js';
 import { startupLog } from './electron/startupLog.js';
+import { backupPackagedAppAsar } from './electron/asarBackup.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -216,6 +217,7 @@ if (printWatchMode) {
 }
 
 function runPrintWatchMode() {
+  backupPackagedAppAsar();
   if (handOffToLightWatcher()) {
     app.exit(0);
     return;
@@ -308,6 +310,7 @@ function fatal(error) {
 /* -------------------------------------------------------------------------- */
 
 async function boot() {
+  backupPackagedAppAsar();
   startupLog('boot begin');
   startInstanceHeartbeat();
   splash = createSplashWindow({ iconPath: resolveIconPath() });
